@@ -178,6 +178,7 @@ class LoopSummariesTest extends Specification {
         d.fallThrough() == [new LoopSummaries.Op(Opcodes.IINC, 2, 1)]
         d.jump() == []
         d.stackDelta() == 0
+        d.scratch().isEmpty()
         plans.joins().size() == 1
         plans.joins().values().first() == d.join()
     }
@@ -273,6 +274,176 @@ class LoopSummariesTest extends Specification {
         def inner = plans.byJump().get(1) as LoopSummaries.Diamond
         inner.join() == outer.join()
         plans.joins().size() == 1
+    }
+
+    /**
+     * if (i < v && i % 2 == 0) c++; else d++; as javac compiles it: both ifs jump to the else
+     * side. c is slot 2, d slot 3.
+     */
+    def "a condition with && is a chain of nested diamonds"() {
+        given:
+        Label otherwise = new Label()
+        Label end = new Label()
+
+        when:
+        def plans = LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPGE, otherwise)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitInsn(Opcodes.ICONST_2)
+            mn.visitInsn(Opcodes.IREM)
+            mn.visitJumpInsn(Opcodes.IFNE, otherwise)
+            mn.visitIincInsn(2, 1)
+            mn.visitJumpInsn(Opcodes.GOTO, end)
+            mn.visitLabel(otherwise)
+            mn.visitIincInsn(3, 1)
+            mn.visitLabel(end)
+        })
+
+        then: "the first if jumps to the else side; its fall-through side ends in the second if"
+        def first = plans.byJump().get(0) as LoopSummaries.Diamond
+        first.jump() == [new LoopSummaries.Op(Opcodes.IINC, 3, 1)]
+        first.fallThrough().size() == 4
+        def nested = first.fallThrough()[3].nested()
+        nested.fallThrough() == [new LoopSummaries.Op(Opcodes.IINC, 2, 1)]
+        nested.jump() == [new LoopSummaries.Op(Opcodes.IINC, 3, 1)]
+
+        and: "the second if is a diamond of its own, sharing the first one's join"
+        def second = plans.byJump().get(1) as LoopSummaries.Diamond
+        second.fallThrough() == nested.fallThrough()
+        second.jump() == nested.jump()
+        second.join() == first.join()
+        plans.joins().size() == 1
+    }
+
+    /**
+     * if (i < v || i % 2 == 0) c++; else d++; as javac compiles it: the first if jumps to the then
+     * side, the second to the else side, and falls through to the then side.
+     */
+    def "a condition with || is a chain of nested diamonds"() {
+        given:
+        Label then = new Label()
+        Label otherwise = new Label()
+        Label end = new Label()
+
+        when:
+        def plans = LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPLT, then)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitInsn(Opcodes.ICONST_2)
+            mn.visitInsn(Opcodes.IREM)
+            mn.visitJumpInsn(Opcodes.IFNE, otherwise)
+            mn.visitLabel(then)
+            mn.visitIincInsn(2, 1)
+            mn.visitJumpInsn(Opcodes.GOTO, end)
+            mn.visitLabel(otherwise)
+            mn.visitIincInsn(3, 1)
+            mn.visitLabel(end)
+        })
+
+        then: "the first if jumps to the then side"
+        def first = plans.byJump().get(0) as LoopSummaries.Diamond
+        first.jump() == [new LoopSummaries.Op(Opcodes.IINC, 2, 1)]
+        def nested = first.fallThrough()[3].nested()
+        nested.fallThrough() == [new LoopSummaries.Op(Opcodes.IINC, 2, 1)]
+        nested.jump() == [new LoopSummaries.Op(Opcodes.IINC, 3, 1)]
+
+        and:
+        def second = plans.byJump().get(1) as LoopSummaries.Diamond
+        second.join() == first.join()
+    }
+
+    /** if (i < v && i > 0 && i % 2 == 0) c++; with no else side: every if jumps to the end. */
+    def "a chain of three conditions with && nests twice"() {
+        given:
+        Label end = new Label()
+
+        when:
+        def plans = LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPGE, end)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitJumpInsn(Opcodes.IFLE, end)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitInsn(Opcodes.ICONST_2)
+            mn.visitInsn(Opcodes.IREM)
+            mn.visitJumpInsn(Opcodes.IFNE, end)
+            mn.visitIincInsn(2, 1)
+            mn.visitLabel(end)
+        })
+
+        then:
+        plans.byJump().keySet() == [0, 1, 2] as Set
+        def first = plans.byJump().get(0) as LoopSummaries.Diamond
+        first.jump() == []
+        def second = first.fallThrough()[1].nested()
+        second.jump() == []
+        def third = second.fallThrough()[3].nested()
+        third.fallThrough() == [new LoopSummaries.Op(Opcodes.IINC, 2, 1)]
+        plans.byJump().values().collect { (it as LoopSummaries.Diamond).join() }.toSet().size() == 1
+    }
+
+    def "a shared side that something else also jumps into is no compound diamond"() {
+        given:
+        Label otherwise = new Label()
+        Label end = new Label()
+
+        expect:
+        LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPGE, otherwise)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitJumpInsn(Opcodes.IFLE, otherwise)
+            mn.visitIincInsn(2, 1)
+            mn.visitJumpInsn(Opcodes.GOTO, end)
+            mn.visitLabel(otherwise)
+            mn.visitIincInsn(3, 1)
+            mn.visitLabel(end)
+            mn.visitVarInsn(Opcodes.ILOAD, 1)
+            mn.visitJumpInsn(Opcodes.IFNE, otherwise)
+        }).byJump().isEmpty()
+    }
+
+    def "a then side of || that something else also jumps into is no compound diamond"() {
+        given:
+        Label then = new Label()
+        Label otherwise = new Label()
+        Label end = new Label()
+
+        expect:
+        LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPLT, then)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitJumpInsn(Opcodes.IFNE, otherwise)
+            mn.visitLabel(then)
+            mn.visitIincInsn(2, 1)
+            mn.visitJumpInsn(Opcodes.GOTO, end)
+            mn.visitLabel(otherwise)
+            mn.visitIincInsn(3, 1)
+            mn.visitLabel(end)
+            mn.visitVarInsn(Opcodes.ILOAD, 1)
+            mn.visitJumpInsn(Opcodes.IFNE, then)
+        }).byJump().isEmpty()
+    }
+
+    def "a local that only one side assigns is a scratch local, a local both sides keep is none"() {
+        given:
+        Label join = new Label()
+
+        when: "if (i < v) { int t = i % 2; c += t; }, t in slot 3"
+        def plans = LoopSummaries.analyze(diamond { mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPGE, join)
+            mn.visitVarInsn(Opcodes.ILOAD, 0)
+            mn.visitInsn(Opcodes.ICONST_2)
+            mn.visitInsn(Opcodes.IREM)
+            mn.visitVarInsn(Opcodes.ISTORE, 3)
+            mn.visitVarInsn(Opcodes.ILOAD, 2)
+            mn.visitVarInsn(Opcodes.ILOAD, 3)
+            mn.visitInsn(Opcodes.IADD)
+            mn.visitVarInsn(Opcodes.ISTORE, 2)
+            mn.visitLabel(join)
+        })
+
+        then:
+        def d = plans.byJump().get(0) as LoopSummaries.Diamond
+        d.scratch() == [3] as Set
     }
 
     def "division by a variable is no diamond"() {

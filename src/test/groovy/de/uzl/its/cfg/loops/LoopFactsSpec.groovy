@@ -30,6 +30,7 @@ class LoopFactsSpec extends Specification {
 
         then:
         plans.any { it instanceof LoopSummaries.Diamond }
+        plans.any { it instanceof LoopSummaries.Diamond && !it.scratch().isEmpty() }
         plans.any { it instanceof LoopSummaries.CountingLoop }
         plans.any { it instanceof LoopSummaries.BackEdge }
         facts.values().any { it.heads().size() == 2 }

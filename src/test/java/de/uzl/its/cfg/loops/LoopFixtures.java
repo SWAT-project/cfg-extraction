@@ -42,6 +42,26 @@ public class LoopFixtures {
         return 0;
     }
 
+    /** Conditions with && and ||, and a local declared inside a side (a scratch local). */
+    static int compound(int n, int v) {
+        int peak = 0, off = 0, odd = 0;
+        for (int i = 0; i < n; i++) {
+            if (i >= v) {
+                int time = i % 96;
+                if (time >= 32 && time < 80) {
+                    peak++;
+                } else {
+                    off++;
+                }
+            }
+            if (i < v || i % 2 == 1) {
+                odd++;
+            }
+        }
+        check(peak + off + odd == 9);
+        return 0;
+    }
+
     static int heads(int[] a, long l, double d) {
         int k = 0;
         while (k < a.length && a[k] != 0) {
