@@ -28,6 +28,8 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
     private final Facts facts;
     private final Program.Method method;
     private final int[] localToParameter;
+    /** The method's int constants, each also one less and one more: where RangeFrame widens to. */
+    private final long[] thresholds;
 
     FactInterpreter(Facts facts, Program.Method method) {
         super(ASM9);
@@ -43,6 +45,24 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
             localToParameter[local] = i;
             local += params[i].getSize();
         }
+        java.util.TreeSet<Long> t = new java.util.TreeSet<>(List.of(-1L, 0L, 1L));
+        for (AbstractInsnNode n : method.node.instructions) {
+            Long c = null;
+            int op = n.getOpcode();
+            if (op >= ICONST_M1 && op <= ICONST_5) c = (long) (op - ICONST_0);
+            else if (op == BIPUSH || op == SIPUSH) c = (long) ((IntInsnNode) n).operand;
+            else if (n instanceof LdcInsnNode ldc && ldc.cst instanceof Integer i) c = (long) i;
+            if (c != null) {
+                t.add(c - 1);
+                t.add(c);
+                t.add(c + 1);
+            }
+        }
+        thresholds = t.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    long[] thresholds() {
+        return thresholds;
     }
 
     static AbsValue ofType(Type type) {
@@ -129,27 +149,125 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
 
     @Override
     public AbsValue copyOperation(AbstractInsnNode insn, AbsValue value) {
+        int op = insn.getOpcode();
+        if (op == ILOAD) {
+            return value.withFromLocal(((VarInsnNode) insn).var); // RangeFrame refines the local by comparisons
+        }
+        if (op >= ISTORE && op <= ASTORE) {
+            return value.withFromLocal(-1); // a local holds no provenance
+        }
         return value;
+    }
+
+    // --- int ranges ------------------------------------------------------------------------------
+    // Computed in long: a result outside the int range may have wrapped around, so it is unknown.
+
+    private static long lo(AbsValue v) {
+        return v.isInt() ? v.lo : AbsValue.INT_MIN;
+    }
+
+    private static long hi(AbsValue v) {
+        return v.isInt() ? v.hi : AbsValue.INT_MAX;
+    }
+
+    /** The int range [lo, hi] of an exact result, or the full range if it may have overflowed. */
+    private static AbsValue exact(long lo, long hi) {
+        if (lo < AbsValue.INT_MIN || hi > AbsValue.INT_MAX) return AbsValue.PRIM1;
+        return AbsValue.range(lo, hi);
+    }
+
+    private static long maxAbs(AbsValue v) {
+        return Math.max(Math.abs(lo(v)), Math.abs(hi(v)));
+    }
+
+    /** The range of a value converted to a narrower type, which keeps it if it fits. */
+    private static AbsValue narrowed(AbsValue v, long min, long max) {
+        return lo(v) >= min && hi(v) <= max ? AbsValue.range(lo(v), hi(v)) : AbsValue.range(min, max);
+    }
+
+    private static AbsValue intBinary(int op, AbsValue a, AbsValue b) {
+        long al = lo(a), ah = hi(a), bl = lo(b), bh = hi(b);
+        switch (op) {
+            case IADD:
+                return exact(al + bl, ah + bh);
+            case ISUB:
+                return exact(al - bh, ah - bl);
+            case IMUL: {
+                long p1 = al * bl, p2 = al * bh, p3 = ah * bl, p4 = ah * bh;
+                return exact(Math.min(Math.min(p1, p2), Math.min(p3, p4)), Math.max(Math.max(p1, p2), Math.max(p3, p4)));
+            }
+            case IAND:
+                // x & m with m >= 0 lies in [0, m], whatever x is
+                if (al >= 0 && bl >= 0) return AbsValue.range(0, Math.min(ah, bh));
+                if (al >= 0) return AbsValue.range(0, ah);
+                if (bl >= 0) return AbsValue.range(0, bh);
+                return AbsValue.PRIM1;
+            case IOR: case IXOR: {
+                if (al < 0 || bl < 0) return AbsValue.PRIM1;
+                long m = Math.max(ah, bh);
+                return AbsValue.range(0, m == 0 ? 0 : (Long.highestOneBit(m) << 1) - 1);
+            }
+            case ISHL:
+                if (b.constant != null) {
+                    int k = (int) (b.constant & 31);
+                    return exact(al << k, ah << k);
+                }
+                return AbsValue.PRIM1;
+            case ISHR:
+                if (b.constant != null) {
+                    int k = (int) (b.constant & 31);
+                    return AbsValue.range(al >> k, ah >> k);
+                }
+                return AbsValue.range(Math.min(al, 0), Math.max(ah, -1));
+            case IUSHR:
+                if (al >= 0) {
+                    if (b.constant != null) {
+                        int k = (int) (b.constant & 31);
+                        return AbsValue.range(al >>> k, ah >>> k);
+                    }
+                    return AbsValue.range(0, ah);
+                }
+                if (b.constant != null && (b.constant & 31) != 0) {
+                    return AbsValue.range(0, 0xFFFFFFFFL >>> (int) (b.constant & 31));
+                }
+                return AbsValue.PRIM1;
+            case IDIV: {
+                // |a / b| <= |a| (b != 0, or it throws); Integer.MIN_VALUE / -1 wraps to itself
+                if (al >= 0 && bl > 0) return AbsValue.range(0, ah);
+                long m = maxAbs(a);
+                return exact(-m, Math.min(m, AbsValue.INT_MAX));
+            }
+            case IREM: {
+                // a % b has the sign of a, |a % b| <= |a| and |a % b| < |b| (b != 0, or it throws)
+                long m = Math.max(maxAbs(b) - 1, 0);
+                if (al >= 0) return AbsValue.range(0, Math.min(ah, m));
+                if (ah <= 0) return AbsValue.range(Math.max(al, -m), 0);
+                return AbsValue.range(-Math.min(m, -al), Math.min(m, ah));
+            }
+            default:
+                return AbsValue.PRIM1;
+        }
     }
 
     @Override
     public AbsValue unaryOperation(AbstractInsnNode insn, AbsValue value) throws AnalyzerException {
         switch (insn.getOpcode()) {
             case INEG:
-                return value.constant != null ? AbsValue.constant(1, (int) -value.constant) : AbsValue.PRIM1;
-            case IINC:
-                return value.constant != null
-                        ? AbsValue.constant(1, (int) (value.constant + ((IincInsnNode) insn).incr)) : AbsValue.PRIM1;
+                return exact(-hi(value), -lo(value));
+            case IINC: {
+                int incr = ((IincInsnNode) insn).incr;
+                return exact(lo(value) + incr, hi(value) + incr);
+            }
             case L2I:
                 return value.constant != null ? AbsValue.constant(1, (int) (long) value.constant) : AbsValue.PRIM1;
             case I2L:
                 return value.constant != null ? AbsValue.constant(2, value.constant) : AbsValue.PRIM2;
             case I2B:
-                return value.constant != null ? AbsValue.constant(1, (byte) (long) value.constant) : AbsValue.PRIM1;
+                return value.constant != null ? AbsValue.constant(1, (byte) (long) value.constant) : narrowed(value, Byte.MIN_VALUE, Byte.MAX_VALUE);
             case I2C:
-                return value.constant != null ? AbsValue.constant(1, (char) (long) value.constant) : AbsValue.PRIM1;
+                return value.constant != null ? AbsValue.constant(1, (char) (long) value.constant) : narrowed(value, Character.MIN_VALUE, Character.MAX_VALUE);
             case I2S:
-                return value.constant != null ? AbsValue.constant(1, (short) (long) value.constant) : AbsValue.PRIM1;
+                return value.constant != null ? AbsValue.constant(1, (short) (long) value.constant) : narrowed(value, Short.MIN_VALUE, Short.MAX_VALUE);
             case LNEG:
                 return value.constant != null ? AbsValue.constant(2, -value.constant) : AbsValue.PRIM2;
             case FNEG: case I2F: case L2F: case D2F: case F2I: case D2I:
@@ -165,24 +283,30 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
                 return facts.field((FieldInsnNode) insn);
             case NEWARRAY: {
                 String desc = "[" + primitiveDescriptor(((IntInsnNode) insn).operand);
-                return AbsValue.array(desc, nonNegative(value), value.lengthOf);
+                return AbsValue.array(desc, nonNegative(value), minLength(value), value.lengthOf);
             }
             case ANEWARRAY: {
                 String elem = ((TypeInsnNode) insn).desc;
                 String desc = "[" + (elem.startsWith("[") ? elem : "L" + elem + ";");
-                return AbsValue.array(desc, nonNegative(value), value.lengthOf);
+                return AbsValue.array(desc, nonNegative(value), minLength(value), value.lengthOf);
             }
             case ARRAYLENGTH: {
-                AbsValue len = value.length != null ? AbsValue.constant(1, value.length) : AbsValue.PRIM1;
+                AbsValue len = value.length != null ? AbsValue.constant(1, value.length)
+                        : AbsValue.range(value.kind == AbsValue.Kind.NONNULL ? value.minLength : 0, AbsValue.INT_MAX);
                 return value.lengthOf != null ? len.withLengthOf(value.lengthOf) : len;
             }
             case CHECKCAST:
                 return value;
             case INSTANCEOF:
-                return AbsValue.PRIM1;
+                return AbsValue.range(0, 1);
             default:
                 throw new AnalyzerException(insn, "Unexpected opcode");
         }
+    }
+
+    /** The least length of an array created with this count (one that is created: not negative). */
+    private static int minLength(AbsValue count) {
+        return (int) Math.max(0, lo(count));
     }
 
     private static Integer nonNegative(AbsValue count) {
@@ -208,7 +332,13 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
     public AbsValue binaryOperation(AbstractInsnNode insn, AbsValue v1, AbsValue v2) throws AnalyzerException {
         int op = insn.getOpcode();
         switch (op) {
-            case IALOAD: case BALOAD: case CALOAD: case SALOAD: case FALOAD:
+            case BALOAD:
+                return AbsValue.range(Byte.MIN_VALUE, Byte.MAX_VALUE);
+            case CALOAD:
+                return AbsValue.range(Character.MIN_VALUE, Character.MAX_VALUE);
+            case SALOAD:
+                return AbsValue.range(Short.MIN_VALUE, Short.MAX_VALUE);
+            case IALOAD: case FALOAD:
                 return AbsValue.PRIM1;
             case LALOAD: case DALOAD:
                 return AbsValue.PRIM2;
@@ -218,6 +348,14 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
                 return AbsValue.ref(null);
             }
             case IADD: case ISUB: case IMUL: case ISHL: case ISHR: case IUSHR: case IAND: case IOR: case IXOR:
+            case IDIV: case IREM:
+                if ((op == IDIV || op == IREM) && (v2.constant == null || v2.constant == 0 || v1.constant == null)) {
+                    return intBinary(op, v1, v2);
+                }
+                if (op == IDIV || op == IREM) {
+                    int a = (int) (long) v1.constant, b = (int) (long) v2.constant;
+                    return AbsValue.constant(1, op == IDIV ? a / b : a % b);
+                }
                 if (v1.constant != null && v2.constant != null) {
                     int a = (int) (long) v1.constant, b = (int) (long) v2.constant;
                     switch (op) {
@@ -232,9 +370,10 @@ final class FactInterpreter extends Interpreter<AbsValue> implements Opcodes {
                         default: return AbsValue.constant(1, a ^ b);
                     }
                 }
-                return AbsValue.PRIM1;
-            case IDIV: case IREM: case FADD: case FSUB: case FMUL: case FDIV: case FREM:
+                return intBinary(op, v1, v2);
             case LCMP: case FCMPL: case FCMPG: case DCMPL: case DCMPG:
+                return AbsValue.range(-1, 1);
+            case FADD: case FSUB: case FMUL: case FDIV: case FREM:
                 return AbsValue.PRIM1;
             case LADD: case LSUB: case LMUL: case LDIV: case LREM: case LSHL: case LSHR: case LUSHR:
             case LAND: case LOR: case LXOR: case DADD: case DSUB: case DMUL: case DDIV: case DREM:

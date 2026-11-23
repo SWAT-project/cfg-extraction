@@ -149,4 +149,45 @@ public interface ObjectFactory<T> { T createObject(); }
         'static field from initializer'      | '8'     | 'public class Main { static String s = "abc"; static int[] t = new int[2]; public static void main(String[] a) { t[1] = s.length(); } }'
         'string concatenation with indy'     | '17'    | 'public class Main { public static void main(String[] a) { int x = Verifier.nondetInt(); String s = "x=" + x + Verifier.nondetString(); assert s.length() > 0; } }'
     }
+
+    /** Int ranges and branch refinement (RangeFrame): counterexamples to anything they may get wrong. */
+    @Unroll
+    def "may throw despite ranges: #name"() {
+        expect:
+        !check(program).exceptionFree
+
+        where:
+        name                                      | program
+        'index one past a clamp'                  | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); if (i < 0 || i > 3) return; int[] arr = new int[3]; arr[i] = 1; } }'
+        'an index that wraps around'              | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); if (i < 0 || i > 2) return; int[] arr = new int[3]; arr[i + Integer.MAX_VALUE + 2] = 1; } }'
+        'compared value no longer the local'      | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); int j = Verifier.nondetInt(); int[] arr = new int[3]; if (i < 3 + 0 * (i = j)) { if (i >= 0) arr[i] = 1; } } }'
+        'negative remainder as an index'          | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); int[] arr = new int[3]; arr[i % 3] = 1; } }'
+        'division by a range with zero'           | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); if (i < -1 || i > 1) return; int y = 10 / i; } }'
+        'a byte as an index'                      | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); int[] arr = new int[256]; arr[(byte) i] = 1; } }'
+        'unsigned shift beyond the length'        | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); int[] arr = new int[100]; arr[i >>> 25] = 1; } }'
+        'loop with != that overshoots'            | 'public class Main { public static void main(String[] a) { int[] arr = new int[4]; for (int i = 0; i != 5; i++) arr[i] = 1; } }'
+        'increment past the bound'                | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); if (i < 0 || i > 2) return; int[] arr = new int[3]; i++; arr[i] = 1; } }'
+        'minimum length is not the length'        | 'public class Main { public static void main(String[] a) { int n = Verifier.nondetInt(); if (n < 1 || n > 10) return; int[] arr = new int[n]; arr[5] = 1; } }'
+        'parameter from two call sites'           | 'public class Main { static void f(int i) { int[] arr = new int[3]; arr[i] = 1; } public static void main(String[] a) { f(0); f(3); } }'
+        'return value from two returns'           | 'public class Main { static int g(boolean b) { return b ? 1 : 3; } public static void main(String[] a) { int[] arr = new int[3]; arr[g(Verifier.nondetBoolean())] = 1; } }'
+        'loop counter past a non-strict bound'    | 'public class Main { public static void main(String[] a) { int[] arr = new int[5]; for (int i = 0; i <= arr.length; i++) arr[i] = 1; } }'
+        'negative array size behind a wrong clamp' | 'public class Main { public static void main(String[] a) { int n = Verifier.nondetInt(); if (n > 10) n = 10; int[] arr = new int[n]; } }'
+        'remainder by a range with zero'          | 'public class Main { public static void main(String[] a) { int d = Verifier.nondetInt(); if (d < 0 || d > 9) return; int r = 100 % d; } }'
+    }
+
+    @Unroll
+    def "proven exception-free with ranges: #name"() {
+        expect:
+        check(program).exceptionFree
+
+        where:
+        name                                    | program
+        'index behind a clamp'                  | 'public class Main { public static void main(String[] a) { int i = Verifier.nondetInt(); if (i < 0 || i >= 3) return; int[] arr = new int[3]; arr[i] = 1; } }'
+        'counting loop over an array'           | 'public class Main { public static void main(String[] a) { int[] arr = new int[5]; for (int i = 0; i < arr.length; i++) arr[i] = i; } }'
+        'remainder of a masked value'           | 'public class Main { public static void main(String[] a) { int h = Verifier.nondetInt(); int[] arr = new int[8]; arr[(h & 0x7fffffff) % 8] = 1; } }'
+        'size and divisor from a clamped input' | 'public class Main { public static void main(String[] a) { int n = Verifier.nondetInt(); if (n < 1 || n > 1024) n = 64; int[] arr = new int[n]; arr[0] = 10 / arr.length; } }'
+        'division by a range without zero'      | 'public class Main { public static void main(String[] a) { int d = Verifier.nondetInt(); if (d < 1) d = 1; int y = 100 / d; } }'
+        'search loop with && (grades)'          | 'public class Main { static final int[] B = {90, 80, 70, 60, 0}; public static void main(String[] a) { int[] h = new int[5]; for (int s = 0; s < 30; s++) { int score = Verifier.nondetInt(); int g = 0; while (g < 4 && score < B[g]) g++; h[g]++; } } }'
+        'return range of a classifier'          | 'public class Main { static int classify(int r) { if (r < 50) return 0; if (r < 800) return 1; return 2; } public static void main(String[] a) { int[] h = new int[3]; for (int i = 0; i < 8; i++) h[classify(Verifier.nondetInt())]++; } }'
+    }
 }

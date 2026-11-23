@@ -156,6 +156,15 @@ java -cp build/libs/cfg-extractor-precheck.jar de.uzl.its.cfg.staticcheck.Except
   (application code, the modelled `Verifier`, `JdkModel`'s whitelist), no reflection or
   `invokedynamic` beyond string concatenation, platform-package classes on the classpath fail.
   Do not port it onto SootUp (dispatch, exceptional flow and local types are too loose for a proof).
+- **Values** (`AbsValue`, `FactInterpreter`, `RangeFrame`): nullness, exact and static types,
+  enum ordinals, constants, and (since 2026-11-23) int ranges and minimum array lengths. Ranges are
+  wrap-around safe (a result that may overflow is unknown), refined by int comparisons on each edge
+  of a branch (`RangeFrame.initJumpTarget`: the compared local, if the stack value still is it), and
+  widened to the method's constants after a frame changed three times; facts joined across methods
+  (fields, parameters, returns) widen to the full range after three changes. So an index or divisor
+  behind a clamp or a loop bound, `x % n` of a masked value, or `new int[n]` with a clamped `n` are
+  proven; relations between values (an index below another array's length) are not. Every new
+  kind of fact needs counterexamples in `ExceptionFreedomCheckSpec` ("may throw despite ranges").
 - **Site facts:** `ExceptionFreedomCheck.siteFacts` (`--sites` on the command line) says per
   instruction whether it can raise a RuntimeException, for the graph (`SiteFacts`): guards by
   their exact branch key, statement sites by method, line and kind. Under a closed world the
@@ -190,7 +199,9 @@ java -cp build/libs/cfg-extractor-precheck.jar de.uzl.its.cfg.staticcheck.Except
 `de.uzl.its.cfg.loops` holds the loop analyses SWAT's executor uses: `LoopHeads` (the loop heads
 and the locals defined there, for loop-state matching) and `LoopSummaries` with `BodyAnalysis` and
 `TaintCheck` (diamonds and counting loops the executor merges into formulas). They moved here from
-the executor on 2026-11-04. ASM only, no SootUp, no other dependency.
+the executor on 2026-11-04. ASM only, no SootUp, no other dependency. A diamond's condition may use
+`&&`/`||` (a chain of nested diamonds), and lists its scratch locals (written by a side, no int at
+the join, e.g. declared inside it), which the executor leaves out of the merge (2026-11-23).
 
 - **Two consumers, one implementation.** `Main` writes `loop_facts.json` (`LoopFactsJson`) into the
   output directory before building the SootUp view (`--no-loop-facts` skips it), and SWAT's
