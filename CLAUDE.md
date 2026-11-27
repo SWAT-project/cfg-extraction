@@ -204,7 +204,10 @@ java -cp build/libs/cfg-extractor-precheck.jar de.uzl.its.cfg.staticcheck.Except
   `v0.1.0` is the pre-check alone; `v0.2.0` adds the data-flow facts for SWAT's relevance analysis
   (same pre-check); `v0.3.0` (2026-11-13) adds the loop facts library (`loops`, with call sites
   and class-file annotations), prepared-class support, hand-written facts (`facts`) and the pre-check's
-  `@Target`. The gate needs PyYAML.
+  `@Target`; `v0.3.1` (2026-11-17): a constructor defines the object it initializes (data-flow
+  facts); `v0.3.2` (2026-11-27): loop summaries with `&&` / `||` conditions and locals declared
+  inside a side, and the pre-check's int ranges (refined by branches) and minimum array lengths.
+  The gate needs PyYAML.
 - **License:** MIT (`LICENSE`); both jars carry it (`META-INF/LICENSE`, in the fat jar
   `META-INF/LICENSE-cfg-extraction`). The repository is public, so SWAT's CI checks it out
   without a token.
