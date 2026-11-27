@@ -254,9 +254,14 @@ the join, e.g. declared inside it), which the executor leaves out of the merge (
 - **Positions.** Jumps are named by their ordinal among the method's jump instructions, labels by
   the number of real instructions before them (`Positions`), so that the facts do not depend on
   how the class was read (frames, debug info). Join ids are unique per method.
-- **TaintCheck encodes what the executor keeps symbolic** (merged values must not reach calls,
-  heap or array stores, array indices or sizes, returns). If the executor starts concretizing
-  elsewhere, this must follow, or summaries become unsound.
+- **TaintCheck is the fast path of a run-time check.** The executor keeps merged values symbolic
+  in the heap, in arrays (indices and sizes too) and across application calls and returns; only
+  the library calls it ignores drop them, and SWAT's `Merger` undoes a summary for the execution
+  in which a merged value reaches one (`Merger.concretized`, `Verifier.assume`), in whatever
+  method that happens. `TaintCheck` only spares the executor the merges that would be undone
+  anyway: a merged value passed to library code in its own method (also through application
+  calls, lambdas, multi-dimensional allocations). If the executor starts dropping values
+  elsewhere without a trace, `Merger` must report that place, or summaries become unsound.
 - **Tests:** `./gradlew test --tests 'de.uzl.its.cfg.loops.*'`. `LoopFactsSpec` checks the
   round trip through the file and that facts and hash do not depend on how a class was read.
 

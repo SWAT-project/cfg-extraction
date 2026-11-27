@@ -13,6 +13,7 @@ import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
@@ -24,17 +25,23 @@ import org.objectweb.asm.tree.analysis.Frame;
 import org.objectweb.asm.tree.analysis.Interpreter;
 
 /**
- * Whether merged values stay where the executor keeps them symbolic.
+ * Whether merged values reach a call into library code in their method.
  *
  * <p>A merged branch's constraint is dropped: its outcome lives on only in the merged values'
  * formulas. That is exact as long as the executor tracks those values symbolically wherever they
- * go. Where it concretizes them -- an argument to library code (SWAT's {@code Verifier.assume}
- * only looks at the concrete boolean, a {@code assume(n > 0)} being exactly such a merged
- * conditional expression), a value stored to the heap or an array, an array index or size, a
- * return value -- the dropped constraint would have been the only record, and a solution could
- * violate it unnoticed. So a summary is only applied if, from its join (or the loop's exit) on,
- * every value computed from a merged one is only used in int arithmetic, locals, comparisons and
- * switches: a forward taint analysis over the method.
+ * go. It does in arithmetic, locals, the shadow heap (fields, primitive arrays), as array indices
+ * and sizes (with branches over the symbolic formulas), and into and out of application methods
+ * (arguments become the callee's locals, a return value goes back to the caller). Where it drops
+ * them -- an argument to one of the library calls it ignores (SWAT's {@code Verifier.assume} only
+ * looks at the concrete boolean, a {@code assume(n > 0)} being exactly such a merged conditional
+ * expression) -- the dropped constraint would have been the only record, and a solution could
+ * violate it unnoticed. The executor catches that wherever it happens, in this method or in
+ * another one the value reached: it undoes the summary for that execution (SWAT's {@code Merger},
+ * "Merged values that escape"). This check is the fast path for the common case in the method
+ * itself: a summary is not applied if, from its join (or the loop's exit) on, a value computed
+ * from a merged one is passed to library code (or to a lambda's bootstrap, or a
+ * multi-dimensional allocation, whose shape the executor builds from the concrete sizes): a
+ * forward taint analysis over the method.
  */
 final class TaintCheck {
 
@@ -91,8 +98,7 @@ final class TaintCheck {
         public TV unaryOperation(AbstractInsnNode insn, TV value) throws AnalyzerException {
             if (value.tainted) {
                 switch (insn.getOpcode()) {
-                    case Opcodes.NEWARRAY, Opcodes.ANEWARRAY, Opcodes.PUTSTATIC, Opcodes.ATHROW,
-                            Opcodes.MONITORENTER, Opcodes.MONITOREXIT -> leaked = true;
+                    case Opcodes.ATHROW, Opcodes.MONITORENTER, Opcodes.MONITOREXIT -> leaked = true; // never ints
                     default -> { }
                 }
             }
@@ -101,35 +107,30 @@ final class TaintCheck {
 
         @Override
         public TV binaryOperation(AbstractInsnNode insn, TV v1, TV v2) throws AnalyzerException {
-            int op = insn.getOpcode();
-            if ((op >= Opcodes.IALOAD && op <= Opcodes.SALOAD && (v1.tainted || v2.tainted))
-                    || (op == Opcodes.PUTFIELD && (v1.tainted || v2.tainted))) {
-                leaked = true;
-            }
+            // Array loads (a merged index), field stores: kept symbolic. An array element loaded
+            // with a merged index is computed from it.
             return of(basic.binaryOperation(insn, v1, v2), v1.tainted || v2.tainted);
         }
 
         @Override
         public TV ternaryOperation(AbstractInsnNode insn, TV v1, TV v2, TV v3) throws AnalyzerException {
-            if (v1.tainted || v2.tainted || v3.tainted) {
-                leaked = true; // an array store
-            }
+            // An array store: kept symbolic (an SMT array, a pinned index into an object array)
             return of(basic.ternaryOperation(insn, v1, v2, v3), false);
         }
 
         @Override
         public TV naryOperation(AbstractInsnNode insn, List<? extends TV> values) throws AnalyzerException {
-            if (values.stream().anyMatch(v -> v.tainted)) {
-                leaked = true; // a call (or a multi-dimensional allocation)
+            boolean tainted = values.stream().anyMatch(v -> v.tainted);
+            if (tainted && !(insn instanceof MethodInsnNode m && !isLibrary(m.owner))) {
+                leaked = true; // a library call, a lambda's bootstrap, a multi-dimensional allocation
             }
-            return of(basic.naryOperation(insn, values), false);
+            // An application method's result may be computed from its arguments
+            return of(basic.naryOperation(insn, values), tainted);
         }
 
         @Override
-        public void returnOperation(AbstractInsnNode insn, TV value, TV expected) throws AnalyzerException {
-            if (value.tainted) {
-                leaked = true;
-            }
+        public void returnOperation(AbstractInsnNode insn, TV value, TV expected) {
+            // A return value: the caller gets the symbolic value
         }
 
         @Override
@@ -141,6 +142,17 @@ final class TaintCheck {
             }
             return new TV(type, tainted);
         }
+    }
+
+    /**
+     * Whether a call's owner is library code (the JDK, SV-COMP's Verifier, SWAT's helpers in
+     * prepared classes): the executor models it, ignores it or loses the context there.
+     */
+    static boolean isLibrary(String owner) {
+        return owner.startsWith("java/") || owner.startsWith("javax/") || owner.startsWith("jdk/")
+                || owner.startsWith("sun/") || owner.startsWith("com/sun/")
+                || owner.startsWith("org/sosy_lab/") || owner.startsWith("de/uzl/its/swat/")
+                || owner.startsWith("[");
     }
 
     private final MethodNode mn;

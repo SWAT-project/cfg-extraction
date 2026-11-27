@@ -9,10 +9,11 @@ class LoopSummariesTest extends Specification {
 
     /**
      * static void m(int n, int v) { int x = 0, s = 0; while (x < n) { <body> } }
-     * x is slot 2, s is slot 3; the body ends with the back edge.
+     * x is slot 2, s is slot 3; the body ends with the back edge. With {@code after}, the method
+     * returns an int and {@code after} is the code after the loop.
      */
-    private static MethodNode loop(int exitOpcode, Closure body) {
-        MethodNode mn = new MethodNode(Opcodes.ASM9, Opcodes.ACC_STATIC, "m", "(II)V", null, null)
+    private static MethodNode loop(int exitOpcode, Closure body, Closure after = null) {
+        MethodNode mn = new MethodNode(Opcodes.ASM9, Opcodes.ACC_STATIC, "m", after == null ? "(II)V" : "(II)I", null, null)
         Label head = new Label()
         Label end = new Label()
         mn.visitCode()
@@ -27,7 +28,11 @@ class LoopSummariesTest extends Specification {
         body(mn)
         mn.visitJumpInsn(Opcodes.GOTO, head)
         mn.visitLabel(end)
-        mn.visitInsn(Opcodes.RETURN)
+        if (after == null) {
+            mn.visitInsn(Opcodes.RETURN)
+        } else {
+            after(mn)
+        }
         mn.visitMaxs(3, 4)
         mn.visitEnd()
         return mn
@@ -102,6 +107,32 @@ class LoopSummariesTest extends Specification {
         plan.constants() == [1: 1]
     }
 
+    def "a counting loop whose closed form #what is summarized"() {
+        expect: "int count(int n) { int s = 0; for (int x = 0; x < n; x++) s += 4; return s; } and the like"
+        LoopSummaries.analyze(loop(Opcodes.IF_ICMPGE, { mn ->
+            mn.visitIincInsn(2, 1)
+            mn.visitIincInsn(3, 4)
+        }, after)).byJump().get(0) instanceof LoopSummaries.CountingLoop
+
+        where:
+        what                            | after
+        "is returned"                   | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 3); mn.visitInsn(Opcodes.IRETURN) }
+        "is passed to application code" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 3); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "X", "g", "(I)I", false); mn.visitInsn(Opcodes.IRETURN) }
+    }
+
+    def "a counting loop whose closed form is assumed is not summarized"() {
+        expect:
+        LoopSummaries.analyze(loop(Opcodes.IF_ICMPGE, { mn ->
+            mn.visitIincInsn(2, 1)
+            mn.visitIincInsn(3, 4)
+        }, { mn ->
+            mn.visitVarInsn(Opcodes.ILOAD, 3)
+            mn.visitMethodInsn(Opcodes.INVOKESTATIC, "org/sosy_lab/sv_benchmarks/Verifier", "assume", "(Z)V", false)
+            mn.visitInsn(Opcodes.ICONST_0)
+            mn.visitInsn(Opcodes.IRETURN)
+        })).byJump().isEmpty()
+    }
+
     def "no closed form for #what"() {
         expect:
         LoopSummaries.analyze(loop(exit, body)).byJump().isEmpty()
@@ -155,11 +186,37 @@ class LoopSummariesTest extends Specification {
         }, use)).byJump().isEmpty()
 
         where:
-        what            | use
-        "a return"      | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.IRETURN) }
-        "a call"        | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "X", "g", "(I)V", false); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
-        "a field store" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitFieldInsn(Opcodes.PUTSTATIC, "X", "f", "I"); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
-        "a call through arithmetic" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.ICONST_1); mn.visitInsn(Opcodes.IADD); mn.visitVarInsn(Opcodes.ISTORE, 0); mn.visitVarInsn(Opcodes.ILOAD, 0); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "X", "g", "(I)V", false); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        what                                | use
+        "Verifier.assume"                   | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "org/sosy_lab/sv_benchmarks/Verifier", "assume", "(Z)V", false); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        "SWAT's Verifier.assume"            | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "de/uzl/its/swat/instrument/svcomp/Verifier", "assume", "(Z)V", false); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        "a library call"                    | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false); mn.visitInsn(Opcodes.POP); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        "a library call through arithmetic" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.ICONST_1); mn.visitInsn(Opcodes.IADD); mn.visitVarInsn(Opcodes.ISTORE, 0); mn.visitVarInsn(Opcodes.ILOAD, 0); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "abs", "(I)I", false); mn.visitInsn(Opcodes.IRETURN) }
+        "a library call through an application call" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "X", "g", "(I)I", false); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "abs", "(I)I", false); mn.visitInsn(Opcodes.IRETURN) }
+        "a multi-dimensional allocation"    | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.ICONST_2); mn.visitMultiANewArrayInsn("[[I", 2); mn.visitInsn(Opcodes.POP); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+    }
+
+    /**
+     * Where the executor keeps a merged value symbolic, or pins it with branches the explorer can
+     * flip; a call that drops it later, in another method, undoes the summary at run time (SWAT's
+     * Merger).
+     */
+    def "a diamond whose merged value reaches #what"() {
+        given:
+        Label join = new Label()
+
+        expect:
+        LoopSummaries.analyze(diamond({ mn ->
+            mn.visitJumpInsn(Opcodes.IF_ICMPGE, join)
+            mn.visitIincInsn(2, 1)
+            mn.visitLabel(join)
+        }, use)).byJump().size() == 1
+
+        where:
+        what                    | use
+        "a return"              | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.IRETURN) }
+        "an application call"   | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitMethodInsn(Opcodes.INVOKESTATIC, "X", "g", "(I)V", false); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        "a static field store"  | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitFieldInsn(Opcodes.PUTSTATIC, "X", "f", "I"); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
+        "an array size and index" | { mn -> mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT); mn.visitVarInsn(Opcodes.ILOAD, 2); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IASTORE); mn.visitInsn(Opcodes.ICONST_0); mn.visitInsn(Opcodes.IRETURN) }
     }
 
     def "if (i < v) c++ is a diamond"() {
