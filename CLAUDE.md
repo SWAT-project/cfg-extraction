@@ -34,6 +34,29 @@ visualize/.venv/bin/python visualize/visualize_cfg.py <graph.json> [out.svg] [--
   `SAGraph`, found at `../SWAT/symbolic-explorer`; override that with `--swat-explorer`.
 - The graphviz backend also needs the `dot` binary.
 
+## Regression testing
+
+Before changing anything, keep a copy of the current jars (`cp build/libs/*.jar <scratch>/base/`):
+the sweep and SWAT's comparison need the old version as the baseline.
+
+1. **Unit tests:** `./gradlew test` (Spock: `ExceptionFreedomCheckSpec`, `SiteFactsSpec`,
+   `LoopFactsSpec`, ...).
+2. **Graph sweep**, for any change to the graph or the facts:
+   ```bash
+   scripts/regression_sweep.py --jar <base jar> --out base.jsonl
+   scripts/regression_sweep.py --jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar --out new.jsonl
+   scripts/regression_sweep.py --compare base.jsonl new.jsonl
+   ```
+   It checks that SWAT's `SAGraph` loads every graph. Add `--prepare <symbolic-executor.jar>` to
+   sweep prepared classes (what SWAT uses), `--filter <regex>` to narrow it.
+3. **Pre-check gate**, for any change to `staticcheck` (and before every release):
+   `scripts/precheck_gate.py --jar build/libs/cfg-extractor-precheck.jar`, 0 contradictions.
+4. **SWAT runs.** Everything SWAT reads from here (graph, data-flow facts, loop facts, pre-check)
+   can change verdicts, so a change that passes the sweep still needs SWAT's harness comparison:
+   `../SWAT/CLAUDE.md`, "Regression testing" (baseline with the old jars, zero new false SAFE).
+   SWAT runs the jars from `build/libs/` and bundles the loop library at build time, so rebuild
+   the executor (`./gradlew :symbolic-executor:copyJar` in SWAT) after changing `loops`.
+
 ## The one invariant that matters
 
 SWAT walks this graph **in lockstep** with the execution tree, pairing branch for branch **by
