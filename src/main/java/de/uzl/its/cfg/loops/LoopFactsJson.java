@@ -31,7 +31,8 @@ import java.util.TreeMap;
  *     "joins": {"position": joinId, ...}}}}
  * </pre>
  *
- * A plan is {@code {"diamond": {"fall": ops, "jump": ops, "join": id, "stack": delta}}},
+ * A plan is {@code {"diamond": {"fall": ops, "jump": ops, "join": id, "stack": delta}}} (with
+ * {@code "scratch": [slots]} if it has scratch locals, see {@link Diamond}),
  * {@code {"loop": {...the fields of CountingLoop...}}} or {@code {"backEdgeOf": jumpOrdinal}}, the
  * ordinal of the head jump of its counting loop. An op is {@code [opcode, operand, increment]}, or
  * {@code [opcode, 0, 0, diamond]} for a diamond nested in a side. Methods without facts are listed
@@ -192,7 +193,11 @@ public final class LoopFactsJson {
         ops(sb, d.fallThrough());
         sb.append(", \"jump\": ");
         ops(sb, d.jump());
-        sb.append(", \"join\": ").append(d.join()).append(", \"stack\": ").append(d.stackDelta()).append('}');
+        sb.append(", \"join\": ").append(d.join()).append(", \"stack\": ").append(d.stackDelta());
+        if (!d.scratch().isEmpty()) {
+            sb.append(", \"scratch\": ").append(new java.util.TreeSet<>(d.scratch()));
+        }
+        sb.append('}');
     }
 
     private static void ops(StringBuilder sb, List<Op> ops) {
@@ -282,7 +287,12 @@ public final class LoopFactsJson {
     }
 
     private static Diamond diamond(Map<?, ?> d) {
-        return new Diamond(ops(d.get("fall")), ops(d.get("jump")), integer(d.get("join")), integer(d.get("stack")));
+        java.util.Set<Integer> scratch = new java.util.TreeSet<>();
+        if (d.get("scratch") instanceof List<?> l) {
+            l.forEach(x -> scratch.add(integer(x)));
+        }
+        return new Diamond(ops(d.get("fall")), ops(d.get("jump")), integer(d.get("join")), integer(d.get("stack")),
+                java.util.Set.copyOf(scratch));
     }
 
     private static List<Op> ops(Object o) {

@@ -7,7 +7,6 @@ import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
-import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.AnalyzerException;
 import org.objectweb.asm.tree.analysis.Frame;
 
@@ -120,7 +119,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
             changed = false;
             for (Program.Method m : program.methods()) {
                 if (!m.hasCode()) continue;
-                Frame<AbsValue>[] f = new Analyzer<>(new FactInterpreter(this, m)).analyze(m.owner.name, m.node);
+                Frame<AbsValue>[] f = RangeFrame.analyze(new FactInterpreter(this, m), m.owner.name, m.node);
                 frames.put(m.key, f);
                 collectFacts(m, f);
             }
@@ -276,10 +275,27 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
     // ---------------------------------------------------------------------------------------------
     // Facts
 
+    /** How often each fact joined across methods changed (see {@link #widened}). */
+    private final Map<String, Integer> factChanges = new HashMap<>();
+
+    /**
+     * The join of a fact and a new value, widened (int bounds that grow go to the end of the int
+     * range) once the fact has changed {@link RangeFrame#WIDEN_AFTER} times, so that the fixpoint
+     * over the program ends while a few different values (e.g. a method returning 0, 1 or 2) keep
+     * their range.
+     */
+    private AbsValue widened(String factKey, AbsValue old, AbsValue v) {
+        if (old == null) return v;
+        AbsValue joined = AbsValue.join(old, v);
+        if (joined.equals(old)) return old;
+        int n = factChanges.merge(factKey, 1, Integer::sum);
+        return n > RangeFrame.WIDEN_AFTER ? AbsValue.widenAcrossMethods(old, joined) : joined;
+    }
+
     private void joinInto(Map<String, AbsValue> map, String key, AbsValue v) {
         v = v.escaped();
         AbsValue old = map.get(key);
-        AbsValue joined = old == null ? v : AbsValue.join(old, v);
+        AbsValue joined = widened((map == returnFacts ? "return " : "field ") + key, old, v);
         if (!joined.equals(old)) {
             map.put(key, joined);
             changed = true;
@@ -310,7 +326,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
                     AbsValue[] params = parameterFacts.computeIfAbsent(target.key, k -> new AbsValue[args.length]);
                     for (int a = 0; a < args.length; a++) {
                         AbsValue v = top(fr, args.length - 1 - a).escaped();
-                        AbsValue joined = params[a] == null ? v : AbsValue.join(params[a], v);
+                        AbsValue joined = widened("parameter " + target.key + "#" + a, params[a], v);
                         if (!joined.equals(params[a])) {
                             params[a] = joined;
                             changed = true;
@@ -548,7 +564,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
             if (!mn.name.equals("<init>")) continue;
             any = true;
             Program.Method ctor = program.method(c.name, mn.name, mn.desc);
-            Frame<AbsValue>[] fr = new Analyzer<>(new FactInterpreter(UNKNOWN_FACTS, ctor)).analyze(c.name, mn);
+            Frame<AbsValue>[] fr = RangeFrame.analyze(new FactInterpreter(UNKNOWN_FACTS, ctor), c.name, mn);
             List<AbstractInsnNode> before = new ArrayList<>();
             boolean assigned = false;
             for (AbstractInsnNode insn : straightLinePrefix(mn)) {
@@ -602,7 +618,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
         Program.Method ctor = program.method(mi.owner, mi.name, mi.desc);
         if (ctor == null || !ctor.hasCode() || !checking.add(ctor.key)) return true;
         try {
-            Frame<AbsValue>[] fr = new Analyzer<>(new FactInterpreter(UNKNOWN_FACTS, ctor)).analyze(ctor.owner.name, ctor.node);
+            Frame<AbsValue>[] fr = RangeFrame.analyze(new FactInterpreter(UNKNOWN_FACTS, ctor), ctor.owner.name, ctor.node);
             AbstractInsnNode[] insns = ctor.node.instructions.toArray();
             for (int i = 0; i < insns.length; i++) {
                 if (fr[i] != null && letsReceiverEscape(insns[i], fr[i], checking)) return true;
@@ -796,6 +812,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
             case IDIV: case IREM: case LDIV: case LREM: {
                 AbsValue d = top(f, 0);
                 if (d.isBottom() || (d.constant != null && d.constant != 0)) return null;
+                if (d.isInt() && (d.lo > 0 || d.hi < 0)) return null; // a range without 0
                 return "division by a value that may be zero";
             }
             case IALOAD: case LALOAD: case FALOAD: case DALOAD: case BALOAD: case CALOAD: case SALOAD: case AALOAD:
@@ -852,12 +869,14 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
         if (arr.isBottom() || idx.isBottom()) return null;
         if (!arr.isNonNull()) return "access to an array that may be null";
         if (arr.length != null && idx.constant != null && idx.constant >= 0 && idx.constant < arr.length) return null;
+        if (idx.isInt() && idx.lo >= 0 && idx.hi < arr.minLength) return null; // within every length it may have
         if (arr.lengthOf != null && arr.lengthOf.equals(idx.ordinalOf)) return null;
         return "array index that may be out of bounds";
     }
 
     private static boolean nonNegative(AbsValue count) {
-        return count.isBottom() || (count.constant != null && count.constant >= 0) || count.lengthOf != null;
+        return count.isBottom() || (count.constant != null && count.constant >= 0) || count.lengthOf != null
+                || (count.isInt() && count.lo >= 0);
     }
 
     /** A type every non-null value of the slot is an instance of, if one is reliably known. */
@@ -992,7 +1011,7 @@ public final class ExceptionFreedomCheck implements FactInterpreter.Facts, Opcod
             if (!m.hasCode()) continue;
             Frame<AbsValue>[] f = closedWorld && reachableMethods.contains(m) ? frames.get(m.key) : null;
             try {
-                if (f == null) f = new Analyzer<>(new FactInterpreter(UNKNOWN_FACTS, m)).analyze(m.owner.name, m.node);
+                if (f == null) f = RangeFrame.analyze(new FactInterpreter(UNKNOWN_FACTS, m), m.owner.name, m.node);
             } catch (AnalyzerException | RuntimeException e) {
                 continue; // no facts: none of its sites is safe
             }

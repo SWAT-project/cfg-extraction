@@ -36,7 +36,9 @@ import org.objectweb.asm.tree.VarInsnNode;
  *       the executor computes what both sides do to the locals (and to the value a conditional
  *       expression leaves on the stack), and at the join it gives each of them the formula
  *       {@code ite(condition, jump side, fall-through side)}. Inside a loop this summarizes the
- *       loop: a counter fed by an input-dependent branch becomes a formula of the input.
+ *       loop: a counter fed by an input-dependent branch becomes a formula of the input. A
+ *       condition built with {@code &&} or {@code ||} (javac: several {@code if}s that jump to the
+ *       same side) is a chain of nested diamonds, the shared side copied into each.
  *   <li><b>Counting loops</b>: a loop whose head tests {@code i < b} (or {@code i > b}) and whose
  *       body is straight-line int arithmetic that steps {@code i} by +1 (or -1), adds constants to
  *       other locals or sets them to constants, with {@code b} unchanged. At the loop's exit the
@@ -67,8 +69,18 @@ public final class LoopSummaries {
     /**
      * A diamond: the ops of the fall-through side and of the jump side, the id of the probe at the
      * join, and how many values the sides leave on the stack (0, or 1 for a conditional expression).
+     *
+     * <p>{@code scratch}: locals a side writes that are no int at the join (the other side leaves
+     * them unassigned or holding something else, e.g. {@code int t = ...} declared inside the
+     * side). The verifier types them as unusable there, so nothing after the join reads them
+     * before writing them again: the executor leaves them out of the merge instead of giving up.
      */
-    public record Diamond(List<Op> fallThrough, List<Op> jump, int join, int stackDelta) implements Plan {}
+    public record Diamond(List<Op> fallThrough, List<Op> jump, int join, int stackDelta, Set<Integer> scratch)
+            implements Plan {
+        public Diamond(List<Op> fallThrough, List<Op> jump, int join, int stackDelta) {
+            this(fallThrough, jump, join, stackDelta, Set.of());
+        }
+    }
 
     /**
      * A counting loop with head {@code i < b} (step +1) or {@code i > b} (step -1), or with
@@ -171,7 +183,8 @@ public final class LoopSummaries {
             int jumpOrdinal = ordinal++;
             if (isIntCondition(j.getOpcode())) {
                 Map<Label, Integer> joinCandidate = new IdentityHashMap<>();
-                Diamond d = diamond(insns, j, targets, joinCandidate, joins, sources);
+                Map<JumpInsnNode, Diamond> inner = new IdentityHashMap<>();
+                Diamond d = diamond(insns, j, targets, joinCandidate, joins, sources, inner);
                 if (d != null) {
                     if (taint == null && (taint = TaintCheck.of(owner, mn)) == null) {
                         return MethodPlans.NONE;
@@ -180,8 +193,15 @@ public final class LoopSummaries {
                     java.util.Set<Integer> slots = new java.util.HashSet<>(written(d.fallThrough()));
                     slots.addAll(written(d.jump()));
                     if (!taint.leaks(join, slots, d.stackDelta() == 1)) {
+                        if (frames == null) {
+                            frames = basicFrames(owner, mn);
+                        }
                         joins.putAll(joinCandidate);
-                        byJump.put(jumpOrdinal, d);
+                        byJump.put(jumpOrdinal, withScratch(d, insns, join, frames));
+                        // The later ifs of a compound condition run only after this one fell
+                        // through: their own diamonds (same join) merge them when they run
+                        var fr = frames;
+                        inner.forEach((k, kd) -> byJump.putIfAbsent(jumpOrdinal(insns, k), withScratch(kd, insns, join, fr)));
                     }
                     continue;
                 }
@@ -214,6 +234,30 @@ public final class LoopSummaries {
         }
         joins.forEach((label, id) -> byPosition.put(Positions.of(insns, nodes.get(label)), id));
         return new MethodPlans(byJump, byPosition);
+    }
+
+    /**
+     * The diamond with its scratch locals: those its sides write that the frame at the join (the
+     * merge of both sides) does not type as int. Without frames, none.
+     */
+    private static Diamond withScratch(Diamond d, InsnList insns, LabelNode join,
+            org.objectweb.asm.tree.analysis.Frame<org.objectweb.asm.tree.analysis.BasicValue>[] frames) {
+        if (frames == null) {
+            return d;
+        }
+        org.objectweb.asm.tree.analysis.Frame<org.objectweb.asm.tree.analysis.BasicValue> f = frames[insns.indexOf(join)];
+        if (f == null) {
+            return d;
+        }
+        java.util.Set<Integer> slots = new java.util.TreeSet<>(written(d.fallThrough()));
+        slots.addAll(written(d.jump()));
+        java.util.Set<Integer> scratch = new java.util.TreeSet<>();
+        for (int slot : slots) {
+            if (slot >= f.getLocals() || f.getLocal(slot) != org.objectweb.asm.tree.analysis.BasicValue.INT_VALUE) {
+                scratch.add(slot);
+            }
+        }
+        return scratch.isEmpty() ? d : new Diamond(d.fallThrough(), d.jump(), d.join(), d.stackDelta(), Set.copyOf(scratch));
     }
 
     private static java.util.Set<Integer> written(List<Op> ops) {
@@ -317,14 +361,15 @@ public final class LoopSummaries {
      * (it cannot throw then).
      */
     private static Map.Entry<List<Op>, AbstractInsnNode> block(AbstractInsnNode from,
-            Map<LabelNode, Boolean> targets, Set<LabelNode> ends, Map<LabelNode, List<AbstractInsnNode>> sources) {
+            Map<LabelNode, Boolean> targets, Set<LabelNode> ends, Map<LabelNode, List<AbstractInsnNode>> sources,
+            Set<AbstractInsnNode> group) {
         List<Op> ops = new ArrayList<>();
         for (AbstractInsnNode n = from.getNext(); n != null; n = n.getNext()) {
             if (n instanceof LabelNode l) {
                 if (ends.contains(l)) {
                     return Map.entry(ops, n);
                 }
-                if (targets.containsKey(l)) {
+                if (targets.containsKey(l) && !enteredOnlyBy(l, sources, group)) {
                     return null;
                 }
                 continue;
@@ -333,7 +378,7 @@ public final class LoopSummaries {
                 continue;
             }
             if (n instanceof JumpInsnNode k && isIntCondition(k.getOpcode()) && sources != null) {
-                Parsed inner = parse(k, targets, sources);
+                Parsed inner = parse(k, targets, sources, group);
                 if (inner == null) {
                     return Map.entry(ops, n);
                 }
@@ -384,19 +429,70 @@ public final class LoopSummaries {
         return !written(ops).isEmpty();
     }
 
-    /** A diamond's sides, its join, the GOTO that ends its fall-through side (if any), its depth. */
-    private record Parsed(List<Op> fall, List<Op> jump, LabelNode join, AbstractInsnNode gotoNode, int depth) {}
+    /**
+     * A diamond's sides, its join, the GOTO that ends its fall-through side (if any), its depth,
+     * and, for a compound condition, the diamonds of its later ifs (each of which runs only after
+     * the ones before it fell through).
+     */
+    private record Parsed(List<Op> fall, List<Op> jump, LabelNode join, AbstractInsnNode gotoNode, int depth,
+                          Map<JumpInsnNode, Parsed> inner) {
+        Parsed(List<Op> fall, List<Op> jump, LabelNode join, AbstractInsnNode gotoNode, int depth) {
+            this(fall, jump, join, gotoNode, depth, Map.of());
+        }
+    }
 
-    /** The diamond of the {@code if} {@code j}, or null. */
+    /** Whether every jump to {@code l} is one of {@code group} (no switch, no handler). */
+    private static boolean enteredOnlyBy(LabelNode l, Map<LabelNode, List<AbstractInsnNode>> sources,
+            Set<AbstractInsnNode> group) {
+        if (sources == null || group.isEmpty()) {
+            return false;
+        }
+        for (AbstractInsnNode src : sources.getOrDefault(l, List.of())) {
+            if (!group.contains(src)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Set<AbstractInsnNode> plus(Set<AbstractInsnNode> group, AbstractInsnNode j) {
+        Set<AbstractInsnNode> s = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        s.addAll(group);
+        s.add(j);
+        return s;
+    }
+
+    /**
+     * The diamond of the {@code if} {@code j}, or null. {@code group}: the earlier ifs of a
+     * compound condition {@code j} belongs to, which may also jump into its sides.
+     *
+     * <p>A compound condition, as javac compiles it: {@code if (a && b) X else Y} is {@code if
+     * (!a) goto ELSE; if (!b) goto ELSE; X; goto END; ELSE: Y; END:}, and {@code if (a || b) X
+     * else Y} is {@code if (a) goto THEN; if (!b) goto ELSE; THEN: X; goto END; ELSE: Y; END:}. When
+     * the fall-through side of {@code j} ends at an {@code if} {@code k} that jumps to {@code j}'s
+     * target ({@code &&}) or falls through to it ({@code ||}), {@code k}'s diamond (with {@code j}
+     * in its group) is nested at the end of {@code j}'s fall-through side, and {@code j}'s jump
+     * side is the side of {@code k} that {@code j} jumps to: {@code ite(!a, Y, ite(!b, Y, X))} and
+     * {@code ite(a, X, ite(!b, Y, X))}.
+     */
     private static Parsed parse(JumpInsnNode j, Map<LabelNode, Boolean> targets,
             Map<LabelNode, List<AbstractInsnNode>> sources) {
+        return parse(j, targets, sources, Set.of());
+    }
+
+    private static Parsed parse(JumpInsnNode j, Map<LabelNode, Boolean> targets,
+            Map<LabelNode, List<AbstractInsnNode>> sources, Set<AbstractInsnNode> group) {
         LabelNode jumpTarget = j.label;
         if (!isBefore(j, jumpTarget)) {
             return null;
         }
-        Map.Entry<List<Op>, AbstractInsnNode> fall = block(j, targets, Set.of(jumpTarget), sources);
+        Map.Entry<List<Op>, AbstractInsnNode> fall = block(j, targets, Set.of(jumpTarget), sources, group);
         if (fall == null) {
             return null;
+        }
+        if (fall.getValue() instanceof JumpInsnNode k && isIntCondition(k.getOpcode()) && sources != null
+                && (k.label == jumpTarget || nextLabelIs(k, jumpTarget))) {
+            return compound(j, k, fall.getKey(), targets, sources, group);
         }
         List<Op> fallOps = fall.getKey();
         List<Op> jumpOps;
@@ -411,7 +507,7 @@ public final class LoopSummaries {
             // if (c) { fall-through side } else { jump side }
             join = g.label;
             gotoNode = g;
-            Map.Entry<List<Op>, AbstractInsnNode> jump = block(jumpTarget, targets, Set.of(join), sources);
+            Map.Entry<List<Op>, AbstractInsnNode> jump = block(jumpTarget, targets, Set.of(join), sources, group);
             if (jump == null || jump.getValue() != join) {
                 return null;
             }
@@ -426,11 +522,45 @@ public final class LoopSummaries {
         }
         // The jump target is entered only by this if (the fall-through side may also end there)
         for (AbstractInsnNode src : sources.getOrDefault(jumpTarget, List.of())) {
-            if (src != j && join != jumpTarget) {
+            if (src != j && join != jumpTarget && !group.contains(src)) {
                 return null;
             }
         }
         return new Parsed(List.copyOf(fallOps), List.copyOf(jumpOps), join, gotoNode, fallDepth);
+    }
+
+    /**
+     * The diamond of {@code j}, whose fall-through side ({@code prefix}, then the {@code if} {@code
+     * k}) continues a compound condition (see {@link #parse}), or null.
+     */
+    private static Parsed compound(JumpInsnNode j, JumpInsnNode k, List<Op> prefix,
+            Map<LabelNode, Boolean> targets, Map<LabelNode, List<AbstractInsnNode>> sources,
+            Set<AbstractInsnNode> group) {
+        Set<AbstractInsnNode> withJ = plus(group, j);
+        Parsed rest = parse(k, targets, sources, withJ);
+        if (rest == null) {
+            return null;
+        }
+        boolean and = k.label == j.label;
+        List<Op> fallOps = new ArrayList<>(prefix);
+        fallOps.add(new Op(k.getOpcode(), 0, 0, new Diamond(rest.fall(), rest.jump(), -1, rest.depth())));
+        // && : j jumps to the side k jumps to; || : j jumps to where k falls through
+        List<Op> jumpOps = and ? rest.jump() : rest.fall();
+        int fallDepth = depth(fallOps);
+        if (fallDepth < 0 || fallDepth != rest.depth()) {
+            return null;
+        }
+        // j's target is entered only by the condition's own ifs
+        Set<AbstractInsnNode> condition = plus(withJ, k);
+        condition.addAll(rest.inner().keySet());
+        for (AbstractInsnNode src : sources.getOrDefault(j.label, List.of())) {
+            if (!condition.contains(src)) {
+                return null;
+            }
+        }
+        Map<JumpInsnNode, Parsed> inner = new IdentityHashMap<>(rest.inner());
+        inner.put(k, rest);
+        return new Parsed(List.copyOf(fallOps), List.copyOf(jumpOps), rest.join(), rest.gotoNode(), fallDepth, inner);
     }
 
     /** Whether {@code a} comes before {@code b} in their method. */
@@ -445,7 +575,7 @@ public final class LoopSummaries {
 
     private static Diamond diamond(InsnList insns, JumpInsnNode j, Map<LabelNode, Boolean> targets,
             Map<Label, Integer> joins, Map<Label, Integer> existingJoins,
-            Map<LabelNode, List<AbstractInsnNode>> sources) {
+            Map<LabelNode, List<AbstractInsnNode>> sources, Map<JumpInsnNode, Diamond> innerPlans) {
         Parsed p = parse(j, targets, sources);
         if (p == null) {
             return null;
@@ -458,6 +588,7 @@ public final class LoopSummaries {
         Integer id = existingJoins.containsKey(join.getLabel()) ? existingJoins.get(join.getLabel())
                 : Integer.valueOf(existingJoins.size() + 1); // ids are per method
         joins.put(join.getLabel(), id);
+        p.inner().forEach((k, kp) -> innerPlans.put(k, new Diamond(kp.fall(), kp.jump(), id, kp.depth())));
         return new Diamond(p.fall(), p.jump(), id, p.depth());
     }
 
