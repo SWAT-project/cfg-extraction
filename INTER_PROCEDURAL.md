@@ -370,10 +370,10 @@ CallGraphAlgorithm cga = new RapidTypeAnalysisAlgorithm(view);
 // Requires Qilin integration
 ```
 
-Note that SootUp's body interceptors are *not* an option here. `LocalSplitter` would remove the
-need for the receiver-type filter that works around javac's local slot reuse, but interceptors
-reshape Jimple, and the branch structure of the emitted graph has to match what SWAT observes at
-runtime statement for statement.
+SootUp's body interceptors are mostly not an option here: they reshape Jimple, and the branch
+structure of the emitted graph has to match what SWAT observes at runtime statement for
+statement. The extractor runs only the `LocalSplitter` and its own `LocalTypeAssigner`, which
+change local names and types and no statement (see CLAUDE.md, "SootUp traps").
 
 ## References
 

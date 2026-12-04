@@ -4,12 +4,14 @@ import de.uzl.its.cfg.analyzer.CFGMetadataExtractor;
 import de.uzl.its.cfg.extractor.CFGExtractor;
 import de.uzl.its.cfg.extractor.IntraProceduralCFGExtractor;
 import de.uzl.its.cfg.extractor.InterProceduralCFGExtractor;
+import de.uzl.its.cfg.extractor.LocalTypeAssigner;
 import de.uzl.its.cfg.model.ControlFlowGraph;
 import de.uzl.its.cfg.serializer.CFGJsonSerializer;
 import de.uzl.its.cfg.serializer.MetadataJsonSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.core.inputlocation.AnalysisInputLocation;
+import sootup.core.interceptor.BodyInterceptor;
 import sootup.core.model.SootMethod;
 import sootup.core.model.SourceType;
 import sootup.core.util.PathUtils;
@@ -19,6 +21,7 @@ import sootup.java.core.JavaIdentifierFactory;
 import sootup.java.core.JavaSootClass;
 import sootup.java.core.types.JavaClassType;
 import sootup.java.core.views.JavaView;
+import sootup.interceptors.LocalSplitter;
 
 import java.io.File;
 import java.io.IOException;
@@ -192,6 +195,20 @@ public class Main {
         return List.of();
     }
 
+    /**
+     * The BodyInterceptors for application bodies. The graph must contain exactly the branches,
+     * calls and guarded instructions that SWAT's executor sees in the bytecode, so nothing that adds,
+     * removes, moves or folds statements may run (SootUp's default set does all of these). The
+     * LocalSplitter only renames: SootUp's frontend maps a local slot to one Jimple local, so the
+     * variables javac puts in a reused slot, and independent assignments to one variable, would
+     * share a local (and one data-flow location, and one set of receiver types). It splits such a
+     * local into one per web of definitions and uses; statements, edges and positions stay the
+     * same. The split locals still carry the type of the slot's first variable, which the
+     * LocalTypeAssigner then replaces with the inferred one, again without touching a statement.
+     */
+    private static final List<BodyInterceptor> APPLICATION_BODY_INTERCEPTORS =
+            List.of(new LocalSplitter(), new LocalTypeAssigner());
+
     private static void extractCFGs(String inputPath, Path outputDir,
             String entryClassName, String entryMethodName,
             String analysisType) throws IOException {
@@ -217,8 +234,7 @@ public class Main {
                 continue;
             }
             inputLocations.add(PathBasedAnalysisInputLocation.create(entryPath, SourceType.Application,
-                    List.of() /* no BodyInterceptors to prevent Jimple reshaping the code */,
-                    ignoredPathsFor(entryPath, outputDir)));
+                    APPLICATION_BODY_INTERCEPTORS, ignoredPathsFor(entryPath, outputDir)));
         }
         if (inputLocations.isEmpty()) {
             throw new IllegalArgumentException("No usable classpath entries in: " + inputPath);

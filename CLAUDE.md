@@ -308,16 +308,22 @@ graph.
 
 ## SootUp traps
 
-- **No body interceptors.** The view is built with `List.of()` on purpose. Interceptors reshape
-  Jimple, and the graph must match the bytecode statement for statement.
+- **Only renaming body interceptors.** The graph must match the bytecode statement for statement,
+  and SootUp's default interceptors reshape Jimple (fold constant branches, aggregate, propagate,
+  remove dead code). Application bodies get only the `LocalSplitter` (one local per web of a
+  slot's definitions and uses) and our `LocalTypeAssigner` (the types SootUp's type inference finds,
+  run on a copy of the body so that its cast statements stay out: `extractor.LocalTypeAssigner`).
+  Without them, a variable in a reused slot shares the earlier variable's local and type, which hid
+  array writes, call targets and division guards (`LocalTypesSpec`, swat-benchmarks
+  `*-reused-slot`). The JDK bodies get none.
 - **`TypeHierarchy.isSubtype(a, b)` takes the supertype first**, and it is strict (no reflexive
   case). Use `ReceiverTypeResolver.isSubtypeOf`, or check equality separately.
 - **`Stmt` has no structural equality.** Maps keyed by `Stmt` work by identity, which is what you
   want: a method can contain several identical-looking statements. Never look nodes up by
   statement text.
-- **javac reuses local variable slots.** One Jimple local can hold unrelated values in different
-  scopes, so a union over all of a local's definitions can mislead. Filter by type or use the
-  definitions that actually reach the use.
+- **javac reuses local variable slots.** The `LocalSplitter` gives the variables of a reused slot
+  locals of their own, but a local can still have several definitions, so a union over all of
+  them can mislead. Filter by type or use the definitions that actually reach the use.
 - `exceptionalSuccessors()` returns an unordered map; handler order is lost.
 - The JDK is in the view only so types resolve. Only application classes are expanded, which
   mirrors SWAT's instrumentation scope (`instrumentation.excludePackages` in
