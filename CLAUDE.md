@@ -206,8 +206,10 @@ java -cp build/libs/cfg-extractor-precheck.jar de.uzl.its.cfg.staticcheck.Except
   and class-file annotations), prepared-class support, hand-written facts (`facts`) and the pre-check's
   `@Target`; `v0.3.1` (2026-11-17): a constructor defines the object it initializes (data-flow
   facts); `v0.3.2` (2026-11-27): loop summaries with `&&` / `||` conditions and locals declared
-  inside a side, and the pre-check's int ranges (refined by branches) and minimum array lengths.
-  The gate needs PyYAML.
+  inside a side, and the pre-check's int ranges (refined by branches) and minimum array lengths;
+  `v0.3.3` (2026-12-04): locals of reused slots split and typed (`LocalSplitter`,
+  `LocalTypeAssigner`), and `TaintCheck` lets merged values leave their method (only library calls
+  stop a summary). The gate needs PyYAML.
 - **License:** MIT (`LICENSE`); both jars carry it (`META-INF/LICENSE`, in the fat jar
   `META-INF/LICENSE-cfg-extraction`). The repository is public, so SWAT's CI checks it out
   without a token.
