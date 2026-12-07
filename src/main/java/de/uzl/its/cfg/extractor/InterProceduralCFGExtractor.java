@@ -144,6 +144,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         // bounded by the number of reachable methods, recursion included.
         extractMethodRecursively(method, combinedCFG, 0);
         addExceptionalReturnEdges(combinedCFG);
+        FieldLocations.resolve(combinedCFG, view);
 
         // Library code may call back into the application; if a callback can reach an assert, so
         // may any library call (see CallbackTargets).

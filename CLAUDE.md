@@ -121,7 +121,8 @@ effects can matter (`Relevance.summary_ok`), so it needs these facts too.
 Limitations of the facts: all library state is one location `g:lib` (a finer split, by type
 family or by allocation site with an escape check, belongs in `DataflowFacts`; see SWAT's
 swat-benchmarks/RESULTS.md, relevance "Open"; hand-written library facts split it by family, see
-"Hand-written facts"), fields are by name and type (no points-to analysis).
+"Hand-written facts"), fields are by declaring class, name and type (no points-to analysis, see
+`FieldLocations`).
 
 ## Prepared classes
 

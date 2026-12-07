@@ -59,8 +59,8 @@ import sootup.java.core.views.JavaView;
  *
  * <p>Locations (see {@link CFGNode#getDataflow}): locals {@code l:<name>}, parameters {@code
  * p:<n>} and {@code p:this}, the return value {@code ret} (all scoped to the node's method by
- * SWAT); fields {@code f:<name>:<type>} (by name and type: no points-to analysis, so all objects
- * share one location per field, and static and instance fields are not told apart); array elements
+ * SWAT); fields {@code f:<class>.<name>:<type>} by the class declaring them (see {@link
+ * FieldLocations}; no points-to analysis, so all objects share one location per field); array elements
  * {@code a:<element kind>} ({@code a:ref} for all reference arrays); the input cursor {@link
  * #INPUT} (every {@code Verifier.nondet*} call reads and advances it, so code that reads inputs
  * shifts which input every later read gets); library state {@link #LIB}; output {@link #OUT}; the
@@ -812,9 +812,10 @@ final class DataflowFacts {
         return "l:" + local.getName();
     }
 
+    /** The field reference; FieldLocations later names it by the class declaring the field. */
     private static String field(JFieldRef fieldRef) {
         FieldSignature sig = fieldRef.getFieldSignature();
-        return "f:" + sig.getName() + ":" + sig.getType();
+        return FieldLocations.reference(sig.getDeclClassType(), sig.getName(), sig.getType().toString());
     }
 
     private static String arrayKind(JArrayRef arrayRef) {

@@ -224,7 +224,9 @@ callback and an exception, so callbacks need no extra points.
 (see `metadata.dataflowFacts`, a version number):
 
 * `dataflow`: `[written, read]` location pairs. Locals (`l:x`), parameters (`p:0`, `p:this`) and the
-  return value (`ret`) are per method; fields are `f:<name>:<type>` (no points-to analysis), array
+  return value (`ret`) are per method; fields are `f:<class>.<name>:<type>` by the class declaring
+  them (no points-to analysis; `FieldLocations` resolves each reference the way the JVM does, and
+  if one cannot be resolved, all fields of its name and type share `f:<name>:<type>`), array
   elements `a:<element kind>`, and `g:input` (the input cursor: every `Verifier.nondet*` reads and
   advances it), `g:lib` (all library state), `g:out`, `g:exc` (the exception in flight) are global;
   `*` is every location (reflection, unknown code).
