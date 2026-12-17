@@ -57,6 +57,17 @@ public class Main {
     /** See RaiseSites: which sites cannot raise a RuntimeException; off with --no-site-facts. */
     private static boolean siteFacts = true;
 
+    /**
+     * Whether the callback rule counts only callbacks into objects the program may create
+     * (InstantiatedTypes, a rapid type analysis from a main entry): on by default, off with
+     * {@code --no-callback-rta}.
+     */
+    static final boolean CALLBACK_RTA_DEFAULT = true;
+    private static boolean callbackRta = CALLBACK_RTA_DEFAULT;
+
+    /** --callback-rta-roots: further roots of that analysis ({@code Class.name} or {@code Class.name(desc)}, comma-separated). */
+    private static String callbackRtaRoots = null;
+
     /** --no-loop-facts: write no loop facts. */
     private static boolean noLoopFacts = false;
 
@@ -65,11 +76,12 @@ public class Main {
 
     /** Options without a value. */
     static final java.util.Set<String> FLAGS = java.util.Set.of(
-            "--no-callback-targets", "--no-site-facts", "--no-loop-facts", "--user-facts");
+            "--no-callback-targets", "--no-site-facts", "--no-loop-facts", "--user-facts", "--callback-rta",
+            "--no-callback-rta");
 
     /** Options with a value, given as {@code --option value} or {@code --option=value}. */
     static final java.util.Set<String> VALUE_OPTIONS = java.util.Set.of("--annotate-loop-facts",
-            "--instrumented-include", "--instrumented-exclude");
+            "--instrumented-include", "--instrumented-exclude", "--callback-rta-roots");
 
     /** The command line split into flags, option values and positional arguments. */
     record Options(java.util.Set<String> flags, Map<String, String> values, List<String> positional) {
@@ -128,6 +140,8 @@ public class Main {
             return;
         }
         callbackTargets = !options.has("--no-callback-targets");
+        callbackRta = options.has("--no-callback-rta") ? false : options.has("--callback-rta") || CALLBACK_RTA_DEFAULT;
+        callbackRtaRoots = options.value("--callback-rta-roots");
         siteFacts = !options.has("--no-site-facts");
         noLoopFacts = options.has("--no-loop-facts");
         annotateDirs = options.value("--annotate-loop-facts");
@@ -382,6 +396,10 @@ public class Main {
                 }
             }
             interExtractor.setNoCallbackModel(new NoCallbackModel(NoCallbackModel.mayReplacePrintStreams(scanned)));
+            if (callbackTargets && callbackRta) {
+                interExtractor.setCallbackRta(true, rtaRoots(view, callbackRtaRoots),
+                        InterProceduralCFGExtractor.namesInResources(scanned));
+            }
             if (siteFacts) {
                 List<Path> classpath = new java.util.ArrayList<>();
                 for (String entry : inputPath.split(java.io.File.pathSeparator)) {
@@ -502,6 +520,38 @@ public class Main {
      * selects that overload; a plain name selects the first method of that name, as before, and
      * warns when there are several.
      */
+    /**
+     * The methods {@code --callback-rta-roots} names: {@code pkg.Class.name} (every overload) or
+     * {@code pkg.Class.name(desc)}, comma-separated. A root that names nothing is an error: the
+     * analysis would miss what it runs.
+     */
+    static List<SootMethod> rtaRoots(JavaView view, String spec) {
+        List<SootMethod> roots = new ArrayList<>();
+        if (spec == null || spec.isBlank()) {
+            return roots;
+        }
+        for (String root : spec.split(",")) {
+            root = root.trim();
+            int paren = root.indexOf('(');
+            int dot = root.lastIndexOf('.', paren < 0 ? root.length() : paren);
+            if (dot <= 0) {
+                throw new IllegalArgumentException("--callback-rta-roots: not Class.method: " + root);
+            }
+            String className = root.substring(0, dot), method = root.substring(dot + 1);
+            Optional<JavaSootClass> c = view.getClass(view.getIdentifierFactory().getClassType(className));
+            List<SootMethod> found = c.map(cls -> cls.getMethods().stream()
+                    .filter(m -> method.indexOf('(') < 0 ? m.getName().equals(method)
+                            : (m.getName() + IntraProceduralCFGExtractor.jvmDescriptor(m)).equals(method))
+                    .map(m -> (SootMethod) m).toList()).orElse(List.of());
+            if (found.isEmpty()) {
+                throw new IllegalArgumentException("--callback-rta-roots: no method " + root);
+            }
+            roots.addAll(found);
+        }
+        logger.info("Callback RTA roots: {}", roots.stream().map(m -> m.getSignature().toString()).toList());
+        return roots;
+    }
+
     static Optional<? extends SootMethod> entryMethod(JavaSootClass entryClass, String entry) {
         int paren = entry.indexOf('(');
         if (paren >= 0) {
@@ -525,7 +575,7 @@ public class Main {
         System.out.println();
         System.out.println("Usage:");
         System.out.println(
-                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts] [--instrumented-include <p/q:...>] [--instrumented-exclude <p/q:...>]");
+                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts] [--instrumented-include <p/q:...>] [--instrumented-exclude <p/q:...>] [--no-callback-rta] [--callback-rta-roots <Class.m,...>]");
         System.out.println();
         System.out.println("Arguments:");
         System.out.println("  input-path    : Directory containing .class files (e.g., target/)");
@@ -535,6 +585,9 @@ public class Main {
         System.out.println("  analysis-type : 'intra' for per-method CFGs, 'inter' for combined (default: intra)");
         System.out.println("  --instrumented-include/--instrumented-exclude : SWAT's instrumentation scope (slash prefixes,");
         System.out.println("                  ':'-separated); the rest of the classpath is library code (see ApplicationScope)");
+        System.out.println("  --no-callback-rta : count every callback, not only those into objects a main entry may create");
+        System.out.println("  --callback-rta-roots : further roots of that analysis, Class.method or Class.method(desc), ','-separated");
+        System.out.println("                  (code that runs before the entry in the same JVM, e.g. main before a window)");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -jar cfg-extractor.jar target/ output/ Main main intra");

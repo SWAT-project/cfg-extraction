@@ -118,12 +118,42 @@ from the argument's definitions, not its inferred type; see the class comment an
 `NoCallbackModelSpec`). Creating a lambda is not a callback, but a static-initializer trigger: it
 initializes the functional interface's superinterfaces with default methods (`ClinitTargets`). A
 method reference to a static method or a constructor (`Foo::m`, `Foo::new`) initializes `Foo` only
-when it runs, so such a callback reaches an assert if `Foo`'s initializer does. A call site with several
+when it runs, so such a callback reaches an assert if `Foo`'s initializer does; a reference to an
+instance method (`Base::m`) dispatches on its receiver, so its application overrides are callbacks
+too. A class with a supertype missing from the view (a jar not on the input path) has all its
+methods as candidates. A call site with several
 known application targets gets a CALL edge to each (see `INTER_PROCEDURAL.md`, Dispatch
 Resolution). Static and special calls are resolved like the JVM from the class the bytecode names
 (an inherited static, `super.m()` declared further up or as a default method), not looked up in it
 alone (`ReceiverTypeResolver.resolveNamed`, `CallResolutionSpec`; graph metadata
 `callsResolvedThroughSupertype`).
+
+**Callback RTA (`InstantiatedTypes`, on by default, off with `--no-callback-rta`).** A callback
+counts only if the program may create an object library code could call it on: a rapid type
+analysis from the entry collects the instantiated application classes and the reachable methods
+(callback candidates of live classes included) to a fixed point. The rest are logged and listed in
+metadata `callbacksDroppedByRta` (for SWAT: a callback into one at run time refutes the analysis),
+`callbackRta` = {state, reason, counts}. Rules that must stay sound:
+- **Roots:** only a `static main(String[])` entry, plus its class's initializer; any other entry is
+  `not_applied` unless `--callback-rta-roots Class.m[(desc)],...` names the code that ran before it
+  in the same JVM (TargetDriver: main). A root that is not static, takes objects (other than
+  Strings, boxes, primitives, arrays of them) or is a JUnit/TestNG test makes it `open`.
+- **Instantiated:** `new`, any reachable `<init>` (`Foo::new`), class literals and
+  `forName("constant")` (with their initializers), string constants naming an application class
+  (not those passed to SWAT's helpers: `Witness.recordValue(.., "Main", ..)`), every application
+  class named in a non-class classpath resource (any token, also in jars and nested jars), lambda
+  interfaces. Constructors and initializers of classes named by a string or resource count as
+  callbacks (coarse: `ClinitTargets` follows `Object.<init>` to every no-argument constructor).
+- **Open** (every candidate counts, as before) on anything reachable that creates objects out of
+  sight: reflection and method handles, `Class` methods other than a harmless list, class
+  loaders, natives, an opaque `invokedynamic`, (de)serialization, the JDK services that load
+  classes by name (`OPEN_PACKAGES`/`OPEN_CLASSES`: ServiceLoader, java.beans, logging, JAXP, URL
+  handlers, script, JNDI, RMI, JMX, ResourceBundle, DriverManager, Security, AWT/Swing),
+  `System.setProperty/getProperties`, a call into a class not in the view or classpath library
+  code (ApplicationScope; SWAT's modelled helpers excepted), a class with a missing supertype.
+- **Assumed:** the JVM's arguments name no application class (no `-D...class=`, no agent of the
+  program's own). Not used for relevance (`DataflowFacts` still takes every candidate).
+- **Tests:** `CallbackRtaSpec`; SWAT's `swat-benchmarks/sa-soundness/callback-*`.
 
 Exceptions without a phantom guard (casts, null dereferences, exceptions thrown by library calls,
 Errors) are modelled as pseudo exception types (`PseudoExceptions`, see `INTER_PROCEDURAL.md`):

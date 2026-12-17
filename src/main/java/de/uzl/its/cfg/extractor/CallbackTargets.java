@@ -37,13 +37,35 @@ final class CallbackTargets {
 
     /** The callbacks that may reach an assertion point (see the class comment). */
     static List<SootMethod> reachingTarget(JavaView view, ClinitTargets reach) {
+        return reachingTarget(candidates(view), reach, null).reaching();
+    }
+
+    /**
+     * The callbacks that may reach an assertion point, and those that would but the program never
+     * creates an object library code could call them on ({@code dropped}, InstantiatedTypes).
+     */
+    record Reaching(List<SootMethod> reaching, List<SootMethod> dropped) {
+    }
+
+    /**
+     * Which of {@code candidates} may reach an assertion point; with a closed {@code rta}, only
+     * those it keeps count, plus the constructors and initializers of classes library code may
+     * instantiate by name.
+     */
+    static Reaching reachingTarget(Set<SootMethod> candidates, ClinitTargets reach, InstantiatedTypes.Result rta) {
         List<SootMethod> result = new ArrayList<>();
-        for (SootMethod candidate : candidates(view)) {
+        List<SootMethod> dropped = new ArrayList<>();
+        Set<SootMethod> all = new LinkedHashSet<>(candidates);
+        if (rta != null && rta.state() == InstantiatedTypes.State.CLOSED) {
+            all.addAll(rta.nameInstantiated());
+        }
+        for (SootMethod candidate : all) {
             if (reach.mayReachTarget(candidate)) {
-                result.add(candidate);
+                boolean kept = rta == null || rta.keeps(candidate) || rta.nameInstantiated().contains(candidate);
+                (kept ? result : dropped).add(candidate);
             }
         }
-        return result;
+        return new Reaching(result, dropped);
     }
 
     /**
@@ -68,7 +90,7 @@ final class CallbackTargets {
             Set<String> librarySubSignatures = librarySubSignatures(c, view);
             for (SootMethod m : c.getMethods()) {
                 if (!m.isStatic() && !m.isPrivate() && !m.getName().startsWith("<")
-                        && librarySubSignatures.contains(m.getSubSignature().toString())) {
+                        && (librarySubSignatures == null || librarySubSignatures.contains(m.getSubSignature().toString()))) {
                     candidates.add(m);
                 }
                 if (!m.hasBody()) {
@@ -87,7 +109,11 @@ final class CallbackTargets {
         return candidates;
     }
 
-    /** The sub-signatures of the methods {@code c}'s library supertypes declare. */
+    /**
+     * The sub-signatures of the methods {@code c}'s library supertypes declare; null if a
+     * supertype is missing from the view (a jar not on the input path): it may declare any of
+     * {@code c}'s methods, so all of them count.
+     */
     private static Set<String> librarySubSignatures(SootClass c, JavaView view) {
         Set<String> result = new HashSet<>();
         Deque<ClassType> work = new ArrayDeque<>();
@@ -101,7 +127,7 @@ final class CallbackTargets {
             }
             Optional<? extends SootClass> superClass = view.getClass(type);
             if (superClass.isEmpty()) {
-                continue;
+                return null;
             }
             if (!superClass.get().isApplicationClass()) {
                 for (SootMethod m : superClass.get().getMethods()) {
@@ -119,7 +145,10 @@ final class CallbackTargets {
     /**
      * The application methods a lambda or method reference created by {@code indy} may run; empty
      * for string concatenation; absent for any other {@code invokedynamic}, which we cannot see
-     * through.
+     * through. A reference to an instance method ({@code Base::m}, {@code REF_invokeVirtual} or
+     * {@code REF_invokeInterface}) dispatches on the receiver, so it may also run every
+     * application override of {@code m} in a subtype. (For a library method, {@code Object::toString},
+     * those overrides are callback candidates anyway.)
      */
     static Optional<Set<SootMethod>> lambdaTargets(JDynamicInvokeExpr indy, JavaView view) {
         String bootstrap = indy.getBootstrapMethodSignature().getDeclClassType().getFullyQualifiedName();
@@ -135,8 +164,28 @@ final class CallbackTargets {
                     && handle.getReferenceSignature() instanceof MethodSignature sig) {
                 view.getMethod(sig).filter(m -> view.getClass(sig.getDeclClassType())
                         .map(SootClass::isApplicationClass).orElse(false)).ifPresent(targets::add);
+                if ((handle.getKind() == MethodHandle.Kind.REF_INVOKE_VIRTUAL
+                        || handle.getKind() == MethodHandle.Kind.REF_INVOKE_INTERFACE)
+                        && view.getClass(sig.getDeclClassType()).map(SootClass::isApplicationClass).orElse(false)) {
+                    targets.addAll(overrides(sig, view));
+                }
             }
         }
         return Optional.of(targets);
+    }
+
+    /** The methods of application subtypes of {@code sig}'s class with its sub-signature. */
+    private static Set<SootMethod> overrides(MethodSignature sig, JavaView view) {
+        Set<SootMethod> result = new LinkedHashSet<>();
+        try {
+            view.getTypeHierarchy().subtypesOf(sig.getDeclClassType()).forEach(t -> view.getClass(t)
+                    .filter(SootClass::isApplicationClass)
+                    .flatMap(c -> c.getMethod(sig.getSubSignature()))
+                    .filter(m -> !m.isStatic())
+                    .ifPresent(result::add));
+        } catch (RuntimeException e) {
+            // a type the hierarchy does not know has no subtypes we analyse
+        }
+        return result;
     }
 }

@@ -64,8 +64,30 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     private boolean callbackTargets = true;
     /** Library calls that cannot call back (see NoCallbackModel); R4 off unless told otherwise. */
     private NoCallbackModel noCallbackModel = new NoCallbackModel(true);
-    /** Library call sites NoCallbackModel cleared. */
-    private int libraryCallSitesWithoutCallback = 0;
+    /** Library call sites NoCallbackModel cleared (their nodes get noCallback). */
+    private final List<String> libraryCallSitesWithoutCallback = new ArrayList<>();
+    /** Whether to restrict the callbacks to the objects the program may create (InstantiatedTypes). */
+    private boolean callbackRta = false;
+    /** Further roots of that analysis besides the entry (--callback-rta-roots). */
+    private List<SootMethod> callbackRtaRoots = List.of();
+    /** Names in the classpath's non-class resources (InstantiatedTypes.namesInResources), null if unknown. */
+    private Set<String> namesInResources = null;
+
+    /** See InstantiatedTypes.namesInResources. */
+    public static Set<String> namesInResources(List<java.nio.file.Path> classpath) {
+        return InstantiatedTypes.namesInResources(classpath);
+    }
+
+    /**
+     * Restricts the callback rule to the objects the program may create (InstantiatedTypes),
+     * from the entry and {@code roots}; {@code namesInResources} null if the classpath could not
+     * be scanned (every application class then counts as named).
+     */
+    public void setCallbackRta(boolean on, List<SootMethod> roots, Set<String> namesInResources) {
+        this.callbackRta = on;
+        this.callbackRtaRoots = roots;
+        this.namesInResources = namesInResources;
+    }
 
     /** Whether to count library calls as assertion points when a callback may reach an assert. */
     public void setCallbackTargets(boolean callbackTargets) {
@@ -162,7 +184,40 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         // Library code may call back into the application; if a callback can reach an assert, so
         // may any library call (see CallbackTargets).
         if (callbackTargets) {
-            List<SootMethod> reaching = CallbackTargets.reachingTarget(view, clinitTargets);
+            Set<SootMethod> candidates = CallbackTargets.candidates(view);
+            InstantiatedTypes.Result rta = null;
+            if (callbackRta) {
+                Set<String> names = namesInResources;
+                if (names == null) {
+                    // The resources could not be read: every application class may be named there
+                    names = new HashSet<>();
+                    for (var c : view.getClasses().filter(c -> c.isApplicationClass()).toList()) {
+                        names.add(c.getType().getFullyQualifiedName());
+                    }
+                }
+                rta = InstantiatedTypes.analyse(view, clinitTargets, method, callbackRtaRoots, candidates, names);
+            }
+            CallbackTargets.Reaching result = CallbackTargets.reachingTarget(candidates, clinitTargets, rta);
+            List<SootMethod> reaching = result.reaching();
+            if (rta != null) {
+                Map<String, Object> m = rta.metadata();
+                if (rta.state() == InstantiatedTypes.State.CLOSED) {
+                    m.put("kept", reaching.size());
+                    m.put("dropped", result.dropped().size());
+                    logger.info("Callback RTA: closed, {} instantiated types, {} reachable methods; "
+                            + "{} callback(s) reaching an assert kept, {} dropped: {}", rta.instantiated().size(),
+                            rta.reachable().size(), reaching.size(), result.dropped().size(),
+                            result.dropped().stream().map(x -> x.getSignature().toString()).toList());
+                    if (!result.dropped().isEmpty()) {
+                        // For SWAT: a callback into one of these at run time refutes the analysis
+                        combinedCFG.addMetadata("callbacksDroppedByRta",
+                                result.dropped().stream().map(x -> x.getSignature().toString()).toList());
+                    }
+                } else {
+                    logger.info("Callback RTA: {} ({})", rta.state().name().toLowerCase(), rta.reason());
+                }
+                combinedCFG.addMetadata("callbackRta", m);
+            }
             if (!reaching.isEmpty()) {
                 logger.info("Callbacks that may reach an assert: {}; marking {} library call(s) as assertion points",
                         reaching.stream().map(m -> m.getSignature().toString()).toList(), libraryCallSiteIds.size());
@@ -174,7 +229,10 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         // How many library call sites may call back, and how many NoCallbackModel cleared
         Map<String, Integer> libraryCallSites = new LinkedHashMap<>();
         libraryCallSites.put("mayCallBack", libraryCallSiteIds.size());
-        libraryCallSites.put("cannotCallBack", libraryCallSitesWithoutCallback);
+        libraryCallSites.put("cannotCallBack", libraryCallSitesWithoutCallback.size());
+        for (String id : libraryCallSitesWithoutCallback) {
+            combinedCFG.getNode(id).ifPresent(node -> node.setNoCallback(true));
+        }
         combinedCFG.addMetadata("libraryCallSites", libraryCallSites);
         de.uzl.its.cfg.ApplicationScope.Result scope = de.uzl.its.cfg.ApplicationScope.current();
         if (scope != null) {
@@ -734,7 +792,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         if (getInvokeExpr(stmt).map(invoke -> !noCallbackModel.cannotCallBack(invoke, stmt, caller)).orElse(true)) {
             libraryCallSiteIds.add(callSiteId);
         } else {
-            libraryCallSitesWithoutCallback++;
+            libraryCallSitesWithoutCallback.add(callSiteId);
         }
     }
 

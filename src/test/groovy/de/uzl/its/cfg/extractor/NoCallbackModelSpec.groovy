@@ -87,6 +87,7 @@ public class Main {
   static class Item {
     public String toString() { assert false; return "i"; }
   }
+  static Object item = new Item(); // created, so library code may call it back (InstantiatedTypes)
   static void never() { System.setOut(System.err); }
   public static void main(String[] args) {
     int v = Verifier.nondetInt();

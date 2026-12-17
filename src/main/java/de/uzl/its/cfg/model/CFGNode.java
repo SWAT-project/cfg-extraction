@@ -55,6 +55,21 @@ public class CFGNode {
     private Boolean cannotRaise;
 
     /**
+     * True on a library call site the built-in no-callback model (NoCallbackModel) clears: no
+     * assertion point even when a callback may reach an assert. For SWAT: a callback from this
+     * call at run time refutes the model. Null everywhere else.
+     */
+    private Boolean noCallback;
+
+    public Boolean getNoCallback() {
+        return noCallback;
+    }
+
+    public void setNoCallback(Boolean noCallback) {
+        this.noCallback = noCallback;
+    }
+
+    /**
      * Data-flow facts for SWAT's relevance analysis (see DataflowFacts), or null where there are
      * none. Locations are strings: {@code l:<local>}, {@code p:<n>} / {@code p:this} (a parameter),
      * {@code ret} (the method's return value) are local to the node's method; {@code f:<name>:<type>}
