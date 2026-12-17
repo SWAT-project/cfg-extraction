@@ -115,7 +115,9 @@ assertion point (`CallbackTargets`; off with `--no-callback-targets`), except th
 sound: no collections, no `toString()` of anything but String, the boxes and StringBuilder, read
 from the argument's definitions, not its inferred type; see the class comment and
 `NoCallbackModelSpec`). Creating a lambda is not a callback, but a static-initializer trigger: it
-initializes the functional interface's superinterfaces with default methods (`ClinitTargets`). A call site with several
+initializes the functional interface's superinterfaces with default methods (`ClinitTargets`). A
+method reference to a static method or a constructor (`Foo::m`, `Foo::new`) initializes `Foo` only
+when it runs, so such a callback reaches an assert if `Foo`'s initializer does. A call site with several
 known application targets gets a CALL edge to each (see `INTER_PROCEDURAL.md`, Dispatch
 Resolution). Static and special calls are resolved like the JVM from the class the bytecode names
 (an inherited static, `super.m()` declared further up or as a default method), not looked up in it

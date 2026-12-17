@@ -132,6 +132,17 @@ final class ClinitTargets {
         return clinit.isPresent() && reachesTargetFrom(clinit.get(), type);
     }
 
+    /**
+     * A static method or a constructor initializes its class when it is run (JVMS 5.5). A call
+     * names the class (a trigger, see {@link #triggeredClasses}); a method reference
+     * ({@code Foo::m}, {@code Foo::new}) does not: the class is initialized only when the lambda
+     * object runs it, which may be library code (a callback) or a {@code <clinit>} (the worklist
+     * of {@link #reachesTargetFrom}). Direct calls are counted twice, which costs nothing.
+     */
+    private static boolean initializesItsClass(SootMethod method) {
+        return method.isStatic() || method.getName().equals("<init>");
+    }
+
     /** Whether running {@code method} may reach an assertion point, through calls and initializers. */
     boolean mayReachTarget(SootMethod method) {
         return reachesTargetFrom(method, null);
@@ -147,6 +158,10 @@ final class ClinitTargets {
             SootMethod method = work.poll();
             if (isUserTarget(method)) {
                 return true; // a hand-written @Target (user facts): its entry is an assertion point
+            }
+            if (initializesItsClass(method) && !method.getDeclaringClassType().equals(self)
+                    && initMayReachTarget(method.getDeclaringClassType())) {
+                return true;
             }
             if (!method.hasBody()) {
                 continue;

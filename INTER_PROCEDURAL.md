@@ -373,7 +373,9 @@ method. See the visualization section of README.md for all options.
    that first uses the class, so `ClinitTargets` marks every statement that may initialize a class
    whose initializer can reach an assert (`new`, static calls, static field accesses, also through
    superclasses; lambda creation, which initializes the functional interface's superinterfaces
-   with default methods; transitively through calls and other initializers) as an assertion point. Which
+   with default methods; transitively through calls and other initializers) as an assertion point. A
+   method reference `Foo::m` or `Foo::new` initializes `Foo` when it runs, not when it is created,
+   so as a callback (section 7) it reaches an assert if `Foo`'s initializer does. Which
    use comes first is only known at run time, so every such use counts
    - Solution (for precision): add implicit call edges where a class is first used
 

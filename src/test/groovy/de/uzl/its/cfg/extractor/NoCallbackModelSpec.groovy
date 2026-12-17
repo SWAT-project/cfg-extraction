@@ -116,6 +116,35 @@ public class Main {
 }
 '''
 
+    /**
+     * Method references run by library code: running {@code Foo.m} or {@code new Bar()} first
+     * initializes Foo or Bar, whose static initializers reach an assert. The lambda creation names
+     * neither class as a trigger, so the targets themselves count as callbacks that reach it.
+     */
+    static final String METHODREF = '''
+import java.util.Optional;
+import java.util.stream.IntStream;
+import org.sosy_lab.sv_benchmarks.Verifier;
+
+public class Main {
+  static class Helper {
+    static int k() { assert false; return 1; }
+  }
+  static class Foo {
+    static int K = Helper.k();
+    static int m(int x) { return x; }
+  }
+  static class Bar {
+    static int K = Helper.k();
+  }
+  public static void main(String[] args) {
+    int v = Verifier.nondetInt();
+    if (v == 3) IntStream.of(1).map(Foo::m).sum();
+    if (v == 4) Optional.empty().orElseGet(Bar::new);
+  }
+}
+'''
+
     @Shared
     Path work
 
@@ -142,6 +171,7 @@ public class Main {
         graphs.main = compile('main', MAIN)
         graphs.setout = compile('setout', SETOUT)
         graphs.concat = compile('concat', CONCAT, '11')
+        graphs.methodref = compile('methodref', METHODREF)
     }
 
     def cleanupSpec() {
@@ -218,5 +248,13 @@ public class Main {
         // javac converts an operand that is not a String with String.valueOf before the concatenation
         !point(graphs.concat, 'dynamicinvoke "makeConcatWithConstants" <java.lang.String (java.lang.String)>')
         point(graphs.concat, 'valueOf(java.lang.Object)>(o)')
+    }
+
+    def "a method reference run by library code initializes its class"() {
+        expect:
+        graphs.methodref.metadata.callbacksReachingAssert.any { it.contains('<Main$Foo: int m(int)>') }
+        graphs.methodref.metadata.callbacksReachingAssert.any { it.contains('<Main$Bar: void <init>()>') }
+        point(graphs.methodref, 'map(java.util.function.IntUnaryOperator)')
+        point(graphs.methodref, 'orElseGet(java.util.function.Supplier)')
     }
 }
