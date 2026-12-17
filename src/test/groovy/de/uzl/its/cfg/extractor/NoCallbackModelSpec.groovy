@@ -96,20 +96,40 @@ public class Main {
 }
 '''
 
+    /** String concatenation by invokedynamic (javac 9 and later). */
+    static final String CONCAT = '''
+import org.sosy_lab.sv_benchmarks.Verifier;
+
+public class Main {
+  static class Item {
+    public String toString() { assert false; return "i"; }
+  }
+  static Object obj() { return new Item(); }
+  static String str() { return "s"; }
+  public static void main(String[] args) {
+    int v = Verifier.nondetInt();
+    String s = str();
+    Object o = obj();
+    String values = "a" + s + v;
+    String objects = "b" + o;
+  }
+}
+'''
+
     @Shared
     Path work
 
     @Shared
     Map<String, Map> graphs = [:]
 
-    Map compile(String name, String source) {
+    Map compile(String name, String source, String release = '8') {
         Path src = work.resolve(name).resolve('src'), out = work.resolve(name).resolve('classes')
         Files.createDirectories(src)
         Files.createDirectories(out)
         Files.writeString(src.resolve('Verifier.java'), ExceptionFreedomCheckSpec.VERIFIER)
         Files.writeString(src.resolve('ObjectFactory.java'), ExceptionFreedomCheckSpec.FACTORY)
         Files.writeString(src.resolve('Main.java'), source)
-        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, '--release', '8', '-g', '-nowarn',
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, '--release', release, '-g', '-nowarn',
                 '-d', out.toString(), src.resolve('Verifier.java').toString(),
                 src.resolve('ObjectFactory.java').toString(), src.resolve('Main.java').toString()) == 0
         Path dir = work.resolve(name).resolve('out')
@@ -121,6 +141,7 @@ public class Main {
         work = Files.createTempDirectory('no-callback-spec')
         graphs.main = compile('main', MAIN)
         graphs.setout = compile('setout', SETOUT)
+        graphs.concat = compile('concat', CONCAT, '11')
     }
 
     def cleanupSpec() {
@@ -188,5 +209,14 @@ public class Main {
     def "println on System.out is kept when anything may replace System.out"() {
         expect:
         point(graphs.setout, 'println(java.lang.String)>("x")')
+    }
+
+    def "string concatenation: cleared for values (R1'), the conversion of an application object kept"() {
+        expect:
+        graphs.concat.metadata.callbacksReachingAssert.any { it.contains('Main$Item: java.lang.String toString()') }
+        !point(graphs.concat, 'dynamicinvoke "makeConcatWithConstants" <java.lang.String (java.lang.String,int)>')
+        // javac converts an operand that is not a String with String.valueOf before the concatenation
+        !point(graphs.concat, 'dynamicinvoke "makeConcatWithConstants" <java.lang.String (java.lang.String)>')
+        point(graphs.concat, 'valueOf(java.lang.Object)>(o)')
     }
 }

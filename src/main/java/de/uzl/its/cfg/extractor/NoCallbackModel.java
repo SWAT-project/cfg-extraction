@@ -209,11 +209,9 @@ public final class NoCallbackModel {
         if (EXCLUDE.contains(method) || EXCLUDE.contains(owner + "." + name)) {
             return false;
         }
-        if (DataflowFacts.isPure(invoke)) {
-            return true; // R0
-        }
         Body body = caller != null && caller.hasBody() ? caller.getBody() : null;
         if (invoke instanceof JDynamicInvokeExpr indy) {
+            // Before isPure, which takes string concatenation by the inferred local types
             String bootstrap = indy.getBootstrapMethodSignature().getDeclClassType().getFullyQualifiedName();
             if (bootstrap.equals("java.lang.invoke.LambdaMetafactory")) {
                 return true; // R3
@@ -221,6 +219,9 @@ public final class NoCallbackModel {
             // R1': string concatenation converts each operand with String.valueOf
             return bootstrap.equals("java.lang.invoke.StringConcatFactory") && body != null
                     && invoke.getArgs().stream().allMatch(a -> isPrimitiveOrValue(a, body));
+        }
+        if (DataflowFacts.isPure(invoke)) {
+            return true; // R0
         }
         if (FINAL_VALUE_OWNERS.contains(owner) && sig.getParameterTypes().stream().allMatch(NoCallbackModel::isValueParameter)) {
             return true; // R1
@@ -338,8 +339,8 @@ public final class NoCallbackModel {
             types.add(parameter.getType());
         } else if (value instanceof JArrayRef element) {
             Set<Type> arrays = guaranteedTypes(element.getBase(), body, visited);
-            if (arrays == null) {
-                return null;
+            if (arrays == null || arrays.isEmpty()) {
+                return null; // empty: the base was visited before, its element types are not known here
             }
             for (Type array : arrays) {
                 if (array instanceof ArrayType arrayType) {

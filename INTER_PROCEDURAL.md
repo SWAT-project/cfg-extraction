@@ -203,7 +203,8 @@ String, box or StringBuilder by the verifier's types; `equals(Object)` of String
 `Objects.requireNonNull`, `getClass()`; lambda creation; `print`/`println` on `System.out`/`err`
 when no class on the classpath names `setOut`/`setErr`; and the constructors of a list of JDK
 throwables on a new object (not `super(...)`). Charsets and system properties looked up by name
-stay sites. `metadata.libraryCallSites` counts both kinds.
+stay sites. String concatenation is decided by the argument definitions, not by the pure-call
+rule (which reads the inferred local types). `metadata.libraryCallSites` counts both kinds.
 
 ### 8. Branch Keys
 
