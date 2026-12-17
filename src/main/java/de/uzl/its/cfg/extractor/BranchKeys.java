@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.commons.JSRInlinerAdapter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -333,8 +335,22 @@ final class BranchKeys {
         return methods == null ? null : methods.get(method.getName() + IntraProceduralCFGExtractor.jvmDescriptor(method));
     }
 
+    /**
+     * The events of each method, with JSR/RET subroutines inlined (class files before version 51):
+     * SootUp's AsmMethodSource is a JSRInlinerAdapter, and SWAT's executor inlines them before it
+     * instruments (its JSR rewrite step), so all three see one copy of a subroutine per call site,
+     * appended after the method's code. Without subroutines the inliner passes the code through
+     * unchanged.
+     */
     private static Map<String, List<Event>> readEvents(byte[] classBytes) {
-        ClassNode cn = new ClassNode();
+        ClassNode cn = new ClassNode(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
+                    String[] exceptions) {
+                return new JSRInlinerAdapter(super.visitMethod(access, name, descriptor, signature, exceptions),
+                        access, name, descriptor, signature, exceptions);
+            }
+        };
         new ClassReader(classBytes).accept(cn, ClassReader.SKIP_FRAMES);
         Map<String, List<Event>> methods = new HashMap<>();
         for (MethodNode mn : cn.methods) {

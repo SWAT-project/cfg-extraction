@@ -41,6 +41,8 @@ dependencies {
     implementation 'org.ow2.asm:asm:9.10.1'
     implementation 'org.ow2.asm:asm-tree:9.10.1'
     implementation 'org.ow2.asm:asm-analysis:9.10.1'
+    // BranchKeys inlines JSR subroutines as SootUp does (not in precheckJar).
+    implementation 'org.ow2.asm:asm-commons:9.10.1'
 
     // Logging
     implementation 'org.slf4j:slf4j-api:2.0.9'

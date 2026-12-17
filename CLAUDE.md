@@ -69,7 +69,9 @@ A branch without a key goes unchecked, though, so the structure must still be ri
 Branch and call-site keys are `owner.name(desc)|line|kind|ordinal`, and must equal what SWAT's
 executor computes from bytecode (`instrument/BranchKeys`). SootUp keeps no bytecode offsets and its
 statement order is not the bytecode order (not even within a line), so `BranchKeys` reads the class
-file and only keeps an ordinal it can prove; otherwise it writes `*` or no key.
+file and only keeps an ordinal it can prove; otherwise it writes `*` or no key. It reads the class
+file through ASM's `JSRInlinerAdapter`, as SootUp's `AsmMethodSource` and SWAT's JSR rewrite step
+do, so a JSR/RET subroutine (class files before version 51) counts once per call site.
 
 So every change to the branch structure must match what SWAT's executor actually reports. Check
 `../SWAT/symbolic-executor` (mainly `SymbolicInstructionVisitor`, and the transformers under
