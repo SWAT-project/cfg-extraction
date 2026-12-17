@@ -5,6 +5,7 @@ import de.uzl.its.cfg.extractor.CFGExtractor;
 import de.uzl.its.cfg.extractor.IntraProceduralCFGExtractor;
 import de.uzl.its.cfg.extractor.InterProceduralCFGExtractor;
 import de.uzl.its.cfg.extractor.LocalTypeAssigner;
+import de.uzl.its.cfg.extractor.NoCallbackModel;
 import de.uzl.its.cfg.model.ControlFlowGraph;
 import de.uzl.its.cfg.serializer.CFGJsonSerializer;
 import de.uzl.its.cfg.serializer.MetadataJsonSerializer;
@@ -345,6 +346,13 @@ public class Main {
             InterProceduralCFGExtractor interExtractor = new InterProceduralCFGExtractor(view,
                     Collections.singletonList(entryMethod));
             interExtractor.setCallbackTargets(callbackTargets);
+            List<Path> scanned = new java.util.ArrayList<>();
+            for (String entry : inputPath.split(java.io.File.pathSeparator)) {
+                if (!entry.isEmpty()) {
+                    scanned.add(Paths.get(entry));
+                }
+            }
+            interExtractor.setNoCallbackModel(new NoCallbackModel(NoCallbackModel.mayReplacePrintStreams(scanned)));
             if (siteFacts) {
                 List<Path> classpath = new java.util.ArrayList<>();
                 for (String entry : inputPath.split(java.io.File.pathSeparator)) {

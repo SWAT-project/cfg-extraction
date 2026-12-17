@@ -52,7 +52,9 @@ the sweep and SWAT's comparison need the old version as the baseline.
    scripts/regression_sweep.py --compare base.jsonl new.jsonl
    ```
    It checks that SWAT's `SAGraph` loads every graph. Add `--prepare <symbolic-executor.jar>` to
-   sweep prepared classes (what SWAT uses), `--filter <regex>` to narrow it.
+   sweep prepared classes (what SWAT uses), `--filter <regex>` to narrow it, `--bench-root <dir>`
+   for another sv-benchmarks checkout (`--prepare` runs in its `targets/sv-comp`), and
+   `--extractor-args '<options>'` for extra extractor options.
 3. **Pre-check gate**, for any change to `staticcheck` (and before every release):
    `scripts/precheck_gate.py --jar build/libs/cfg-extractor-precheck.jar`, 0 contradictions.
 4. **SWAT runs.** Everything SWAT reads from here (graph, data-flow facts, loop facts, pre-check)
@@ -108,7 +110,12 @@ ones call `createObject()` already, see "Prepared classes").
 
 Library calls are leaf calls, but if an application method library code may call back (an
 override of a library method, a lambda) can reach an assert, every library call counts as an
-assertion point (`CallbackTargets`; off with `--no-callback-targets`). A call site with several
+assertion point (`CallbackTargets`; off with `--no-callback-targets`), except the calls
+`NoCallbackModel` proves to run only JDK code (built in, also for SV-COMP, so every rule must be
+sound: no collections, no `toString()` of anything but String, the boxes and StringBuilder, read
+from the argument's definitions, not its inferred type; see the class comment and
+`NoCallbackModelSpec`). Creating a lambda is not a callback, but a static-initializer trigger: it
+initializes the functional interface's superinterfaces with default methods (`ClinitTargets`). A call site with several
 known application targets gets a CALL edge to each (see `INTER_PROCEDURAL.md`, Dispatch
 Resolution). Static and special calls are resolved like the JVM from the class the bytecode names
 (an inherited static, `super.m()` declared further up or as a default method), not looked up in it
@@ -150,8 +157,8 @@ also keep working on unprepared classes (SWAT's fallback when preparation fails)
   literals and `valueOf`, `ObjectFactory.createObject()` in place of `nondetObject`, and SWAT's
   `Socket` mock (an ordinary library class).
 - **Where they are modelled:** `DataflowFacts` (inputs, terminators, no effects), callback call
-  sites (`DataflowFacts.cannotCallBack`: the helpers, except the exits, and pure library calls are
-  not), `PseudoExceptions` (the helpers SWAT adds throw nothing), the pre-check's site facts
+  sites (`DataflowFacts.modelledNoCallback` via `NoCallbackModel`: the helpers, except the exits,
+  and pure library calls are not), `PseudoExceptions` (the helpers SWAT adds throw nothing), the pre-check's site facts
   (`ExceptionFreedomCheck` models the helpers like the SV-COMP `Verifier`, so the world stays
   closed; `Runtime.exit/halt` stay unmodelled as in the original), and `BranchKeys` (an `if` on a
   `refEquals` result has the signature `==ref`/`!=ref`). Change `SwatHelpers` with SWAT's rewrites.
@@ -309,7 +316,7 @@ graph.
   `arrays`, `nocallback`, `pure`. `DataflowFacts`: a call with facts reads and writes
   `g:lib:<family>` (writes are read too: a may-write), its arguments flow into its result, and
   unless `nocallback` it gets the callbacks' effects; every other library call, and every library
-  constructor, reads and writes `g:lib` and every family. `cannotCallBack` is true for
+  constructor, reads and writes `g:lib` and every family. `NoCallbackModel` clears a call with
   `nocallback`. A malformed line rejects the file (the extraction fails, SWAT runs without SA).
 - **Metadata:** `userFacts` lists the facts read and the library entries used (SWAT counts those,
   and `@NotCalledBack`, as assumptions of a SAFE verdict).

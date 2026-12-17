@@ -195,6 +195,16 @@ callbacks did it in `metadata.callbacksReachingAssert`. `--no-callback-targets` 
 (unsound: an assert reached only through such a callback is then missed). SWAT's executor flags
 the branches of a callback that actually runs, and the walk masks them.
 
+A library call that provably runs only JDK code is not such a site (`NoCallbackModel`, built in,
+always on): the Verifier, SWAT's helpers and the pure calls; final value classes (String,
+StringBuilder, the boxes, Math) with value arguments; `append(Object)`, `String.valueOf(Object)`,
+string concatenation and the like when every definition of the argument in the caller is a
+String, box or StringBuilder by the verifier's types; `equals(Object)` of String and the boxes,
+`Objects.requireNonNull`, `getClass()`; lambda creation; `print`/`println` on `System.out`/`err`
+when no class on the classpath names `setOut`/`setErr`; and the constructors of a list of JDK
+throwables on a new object (not `super(...)`). Charsets and system properties looked up by name
+stay sites. `metadata.libraryCallSites` counts both kinds.
+
 ### 8. Branch Keys
 
 Every branch node (an `if`, a switch case, a phantom guard) and every call site has a `key`:
@@ -361,7 +371,8 @@ method. See the visualization section of README.md for all options.
    treats everything inside as interesting. What must not be pruned is the path to the statement
    that first uses the class, so `ClinitTargets` marks every statement that may initialize a class
    whose initializer can reach an assert (`new`, static calls, static field accesses, also through
-   superclasses; transitively through calls and other initializers) as an assertion point. Which
+   superclasses; lambda creation, which initializes the functional interface's superinterfaces
+   with default methods; transitively through calls and other initializers) as an assertion point. Which
    use comes first is only known at run time, so every such use counts
    - Solution (for precision): add implicit call edges where a class is first used
 

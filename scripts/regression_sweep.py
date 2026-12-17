@@ -31,6 +31,8 @@ from pathlib import Path
 import yaml
 
 BENCH_ROOT = Path('/home/niklas/SWAT/SWAT/targets/sv-comp/sv-benchmarks/java')
+# Extra extractor options (--extractor-args), e.g. the instrumentation scope
+EXTRACTOR_ARGS: list[str] = []
 CATEGORIES = ['securibench', 'jbmc-regression', 'jpf-regression', 'algorithms', 'objects',
               'java-ranger-regression', 'jayhorn-recursive', 'jdart-regression', 'juliet-java',
               'MinePump', 'argv-tasks']
@@ -177,7 +179,7 @@ def run_one(cat: str, yml: Path, jar: str, consumer: str, work: Path, label: str
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     try:
-        res = subprocess.run(['java', '-ea', '-Xss64m', '-jar', jar, classpath, str(out), 'Main', 'main', 'inter'],
+        res = subprocess.run(['java', '-ea', '-Xss64m', '-jar', jar, classpath, str(out), 'Main', 'main', 'inter'] + EXTRACTOR_ARGS,
                              capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         rec['status'] = 'timeout'
@@ -307,7 +309,14 @@ if __name__ == '__main__':
     p.add_argument('--prepare', metavar='EXECUTOR_JAR',
                    help="run the extractor on the classes prepared by SWAT's executor jar (de.uzl.its.swat.prepare.Prepare)")
     p.add_argument('--compare', nargs=2, metavar=('BASE', 'NEW'))
+    p.add_argument('--bench-root', help=f'sv-benchmarks java directory (default {BENCH_ROOT}); '
+                   '--prepare runs in its targets/sv-comp parent, with that sv-comp.cfg')
+    p.add_argument('--extractor-args', default='', help='extra extractor options, one string (split on spaces)')
     a = p.parse_args()
+    if a.bench_root:
+        BENCH_ROOT = Path(a.bench_root)
+        SV_COMP_DIR = BENCH_ROOT.parents[1]
+    EXTRACTOR_ARGS = a.extractor_args.split()
     if a.compare:
         compare(*a.compare)
     else:

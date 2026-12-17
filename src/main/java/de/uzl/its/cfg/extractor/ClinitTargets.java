@@ -10,7 +10,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import sootup.core.jimple.common.Immediate;
 import sootup.core.jimple.common.Value;
+import sootup.core.jimple.common.constant.ClassConstant;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JNewExpr;
@@ -22,6 +24,7 @@ import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.typehierarchy.TypeHierarchy;
 import sootup.core.types.ClassType;
+import sootup.java.core.JavaIdentifierFactory;
 import sootup.java.core.views.JavaView;
 
 /**
@@ -61,7 +64,14 @@ final class ClinitTargets {
         return triggeredClasses(stmt).stream().anyMatch(this::initMayReachTarget);
     }
 
-    /** The classes {@code stmt} may initialize: by {@code new}, a static call or a static field. */
+    /**
+     * The classes {@code stmt} may initialize: by {@code new}, a static call or a static field,
+     * and by creating a lambda or method reference ({@code LambdaMetafactory}): the new object's
+     * class implements the functional interface (and the marker interfaces of
+     * {@code altMetafactory}), and initializing it initializes those of its superinterfaces that
+     * declare a default method (JVMS 5.5). {@link #initMayReachTarget} takes every supertype of
+     * an interface, a superset of those.
+     */
     static Set<ClassType> triggeredClasses(Stmt stmt) {
         Set<ClassType> classes = new LinkedHashSet<>();
         for (Value value : stmt.getUsesAndDefs()) {
@@ -72,9 +82,23 @@ final class ClinitTargets {
             }
         }
         if (stmt.isInvokableStmt()) {
-            stmt.asInvokableStmt().getInvokeExpr()
-                    .filter(invoke -> invoke instanceof JStaticInvokeExpr)
-                    .ifPresent(invoke -> classes.add(invoke.getMethodSignature().getDeclClassType()));
+            stmt.asInvokableStmt().getInvokeExpr().ifPresent(invoke -> {
+                if (invoke instanceof JStaticInvokeExpr) {
+                    classes.add(invoke.getMethodSignature().getDeclClassType());
+                } else if (invoke instanceof JDynamicInvokeExpr indy && indy.getBootstrapMethodSignature()
+                        .getDeclClassType().getFullyQualifiedName().equals("java.lang.invoke.LambdaMetafactory")) {
+                    if (indy.getMethodSignature().getType() instanceof ClassType functional) {
+                        classes.add(functional);
+                    }
+                    for (Immediate arg : indy.getBootstrapArgs()) {
+                        if (arg instanceof ClassConstant marker && marker.isRefType()) {
+                            String name = marker.getValue();
+                            classes.add(JavaIdentifierFactory.getInstance().getClassType(
+                                    name.substring(1, name.length() - 1).replace('/', '.')));
+                        }
+                    }
+                }
+            });
         }
         return classes;
     }

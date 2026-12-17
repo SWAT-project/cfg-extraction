@@ -62,10 +62,19 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     /** Static and special calls whose target the named class only inherits (see ReceiverTypeResolver.resolveNamed). */
     private int callsResolvedThroughSupertype = 0;
     private boolean callbackTargets = true;
+    /** Library calls that cannot call back (see NoCallbackModel); R4 off unless told otherwise. */
+    private NoCallbackModel noCallbackModel = new NoCallbackModel(true);
+    /** Library call sites NoCallbackModel cleared. */
+    private int libraryCallSitesWithoutCallback = 0;
 
     /** Whether to count library calls as assertion points when a callback may reach an assert. */
     public void setCallbackTargets(boolean callbackTargets) {
         this.callbackTargets = callbackTargets;
+    }
+
+    /** Which library calls cannot call back (see NoCallbackModel). */
+    public void setNoCallbackModel(NoCallbackModel noCallbackModel) {
+        this.noCallbackModel = noCallbackModel;
     }
 
     private de.uzl.its.cfg.staticcheck.SiteFacts siteFacts;
@@ -162,6 +171,11 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                         reaching.stream().map(m -> m.getSignature().toString()).toList());
             }
         }
+        // How many library call sites may call back, and how many NoCallbackModel cleared
+        Map<String, Integer> libraryCallSites = new LinkedHashMap<>();
+        libraryCallSites.put("mayCallBack", libraryCallSiteIds.size());
+        libraryCallSites.put("cannotCallBack", libraryCallSitesWithoutCallback);
+        combinedCFG.addMetadata("libraryCallSites", libraryCallSites);
 
         de.uzl.its.cfg.facts.UserFacts userFacts = de.uzl.its.cfg.facts.UserFacts.current();
         if (userFacts.enabled()) {
@@ -441,7 +455,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 // Check if method is blacklisted
                 if (isBlacklisted(calleeSig)) {
                     logger.debug("Skipping blacklisted method: {}", calleeSig);
-                    addLibraryCallSite(stmt, callSiteId);
+                    addLibraryCallSite(stmt, callSiteId, method);
                     continue;
                 }
 
@@ -449,13 +463,13 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 // library methods now resolve. Only expand methods from the analysed input path.
                 if (!isApplicationMethod(calleeSig)) {
                     logger.debug("Skipping library method: {}", calleeSig);
-                    addLibraryCallSite(stmt, callSiteId);
+                    addLibraryCallSite(stmt, callSiteId, method);
                     continue;
                 }
 
                 if (view.getMethod(calleeSig).isEmpty()) {
                     logger.debug("Callee not found in view (may be library method): {}", calleeSig);
-                    addLibraryCallSite(stmt, callSiteId);
+                    addLibraryCallSite(stmt, callSiteId, method);
                     continue;
                 }
                 calleeSigs = List.of(calleeSig);
@@ -478,7 +492,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                     // toString(), the lambda when a library runs it) is a callback, covered as for
                     // any library call (CallbackTargets); a lambda the application calls is
                     // dispatched to where it is called (ReceiverTypeResolver).
-                    addLibraryCallSite(stmt, callSiteId);
+                    addLibraryCallSite(stmt, callSiteId, method);
                 } else if (mayHideApplicationCode(dispatch)) {
                     logger.info("Unresolved dispatch at '{}' in {}: {} possible target(s); "
                             + "marking call site as incomplete",
@@ -487,7 +501,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                     callKinds.put(stmt, DataflowFacts.CallKind.UNRESOLVED);
                     unresolvedTargets.put(stmt, knownTargets(dispatch));
                 } else {
-                    addLibraryCallSite(stmt, callSiteId);
+                    addLibraryCallSite(stmt, callSiteId, method);
                 }
                 continue;
             }
@@ -697,10 +711,13 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
      * every later pairing on the path shifted by them.
      */
     /** A call into library code, which may call back into the application (see CallbackTargets). */
-    private void addLibraryCallSite(Stmt stmt, String callSiteId) {
-        // The Verifier stubs, SWAT's helpers (prepared classes) and pure methods never call back.
-        if (getInvokeExpr(stmt).map(invoke -> !DataflowFacts.cannotCallBack(invoke)).orElse(true)) {
+    private void addLibraryCallSite(Stmt stmt, String callSiteId, SootMethod caller) {
+        // The Verifier stubs, SWAT's helpers (prepared classes), pure methods and the other calls
+        // of NoCallbackModel never call back.
+        if (getInvokeExpr(stmt).map(invoke -> !noCallbackModel.cannotCallBack(invoke, stmt, caller)).orElse(true)) {
             libraryCallSiteIds.add(callSiteId);
+        } else {
+            libraryCallSitesWithoutCallback++;
         }
     }
 

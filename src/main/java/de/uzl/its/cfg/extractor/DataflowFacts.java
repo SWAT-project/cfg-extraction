@@ -495,12 +495,13 @@ final class DataflowFacts {
     }
 
     /**
-     * Whether a library call cannot run application code: SV-COMP's Verifier stubs, SWAT's helpers
-     * in prepared classes except the exits (which run shutdown hooks, as System.exit does), and
-     * pure library methods (see isPure), such as the boxing and the {@code new String(literal)}
-     * SWAT's preparation puts in place of literals.
+     * Whether a library call cannot run application code by a model of its own: SV-COMP's
+     * Verifier stubs, SWAT's helpers in prepared classes except the exits (which run shutdown
+     * hooks, as System.exit does), and hand-written facts. The pure methods (see isPure), such as
+     * the boxing and the {@code new String(literal)} SWAT's preparation puts in place of literals,
+     * and the other built-in rules are in NoCallbackModel, which asks this first.
      */
-    static boolean cannotCallBack(AbstractInvokeExpr invoke) {
+    static boolean modelledNoCallback(AbstractInvokeExpr invoke) {
         MethodSignature sig = invoke.getMethodSignature();
         String owner = sig.getDeclClassType().getFullyQualifiedName();
         if (owner.equals(VERIFIER)) {
@@ -511,10 +512,7 @@ final class DataflowFacts {
             return swat != SwatHelpers.Kind.EXIT && swat != SwatHelpers.Kind.RUNTIME_EXIT;
         }
         LibraryFacts.Entry stub = libraryFact(invoke);
-        if (stub != null && stub.noCallback()) {
-            return true; // a hand-written fact (user facts)
-        }
-        return isPure(invoke);
+        return stub != null && stub.noCallback(); // a hand-written fact (user facts)
     }
 
     private static boolean isExit(String owner, String name) {
@@ -546,7 +544,7 @@ final class DataflowFacts {
                 || bootstrap.equals("java.lang.invoke.LambdaMetafactory");
     }
 
-    private static boolean isPure(AbstractInvokeExpr invoke) {
+    static boolean isPure(AbstractInvokeExpr invoke) {
         MethodSignature sig = invoke.getMethodSignature();
         String owner = sig.getDeclClassType().getFullyQualifiedName();
         if (owner.equals("java.lang.Object") && sig.getName().equals("<init>")) {
