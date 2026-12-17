@@ -426,8 +426,10 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
             ReceiverTypeResolver.Dispatch dispatch = receiverTypeResolver.resolve(method, stmt);
             Optional<MethodSignature> calleeSigOpt = dispatch.getInlinableTarget();
             AbstractInvokeExpr invoke = getInvokeExpr(stmt).get();
+            // Same sub-signature in another class: not the nondetObject call run as createObject()
             if ((invoke instanceof JStaticInvokeExpr || invoke instanceof JSpecialInvokeExpr) && calleeSigOpt.isPresent()
-                    && !calleeSigOpt.get().equals(invoke.getMethodSignature())) {
+                    && calleeSigOpt.get().getSubSignature().equals(invoke.getMethodSignature().getSubSignature())
+                    && !calleeSigOpt.get().getDeclClassType().equals(invoke.getMethodSignature().getDeclClassType())) {
                 callsResolvedThroughSupertype++;
             }
 
