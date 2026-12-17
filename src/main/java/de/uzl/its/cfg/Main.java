@@ -44,6 +44,7 @@ import java.util.Optional;
  * Example:
  *   java -jar cfg-extractor.jar target/ output/ Main main intra
  *   java -jar cfg-extractor.jar target/ output/ Main main inter
+ *   java -jar cfg-extractor.jar target/ output/ Drive 'drive(Ljava/lang/String;)V' inter
  */
 public class Main {
 
@@ -61,20 +62,75 @@ public class Main {
     /** --annotate-loop-facts: directories whose class files get the loop facts, or null. */
     private static String annotateDirs = null;
 
-    public static void main(String[] args) {
-        // Options may come anywhere; the rest are positional.
-        callbackTargets = !java.util.Arrays.asList(args).contains("--no-callback-targets");
-        siteFacts = !java.util.Arrays.asList(args).contains("--no-site-facts");
-        // The only option with a value: the directories whose class files get the loop facts
-        java.util.List<String> rest = new java.util.ArrayList<>(java.util.Arrays.asList(args));
-        int at = rest.indexOf("--annotate-loop-facts");
-        if (at >= 0) {
-            annotateDirs = at + 1 < rest.size() ? rest.remove(at + 1) : null;
-            rest.remove(at);
+    /** Options without a value. */
+    static final java.util.Set<String> FLAGS = java.util.Set.of(
+            "--no-callback-targets", "--no-site-facts", "--no-loop-facts", "--user-facts");
+
+    /** Options with a value, given as {@code --option value} or {@code --option=value}. */
+    static final java.util.Set<String> VALUE_OPTIONS = java.util.Set.of("--annotate-loop-facts");
+
+    /** The command line split into flags, option values and positional arguments. */
+    record Options(java.util.Set<String> flags, Map<String, String> values, List<String> positional) {
+
+        boolean has(String flag) {
+            return flags.contains(flag);
         }
-        noLoopFacts = rest.contains("--no-loop-facts");
-        boolean userFacts = rest.contains("--user-facts");
-        args = rest.stream().filter(a -> !a.startsWith("--")).toArray(String[]::new);
+
+        String value(String option) {
+            return values.get(option);
+        }
+    }
+
+    /**
+     * Splits the command line. Options may come anywhere; the rest are positional. An unknown
+     * option is ignored with a warning (as before: every {@code --} argument was dropped), an
+     * option value missing at the end is an error.
+     */
+    static Options parseOptions(String[] args) {
+        java.util.Set<String> flags = new java.util.HashSet<>();
+        Map<String, String> values = new java.util.HashMap<>();
+        List<String> positional = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (!arg.startsWith("--")) {
+                positional.add(arg);
+                continue;
+            }
+            int eq = arg.indexOf('=');
+            String name = eq >= 0 ? arg.substring(0, eq) : arg;
+            if (VALUE_OPTIONS.contains(name)) {
+                if (eq >= 0) {
+                    values.put(name, arg.substring(eq + 1));
+                } else if (i + 1 < args.length) {
+                    values.put(name, args[++i]);
+                } else {
+                    throw new IllegalArgumentException("Option " + name + " needs a value");
+                }
+            } else if (FLAGS.contains(arg)) {
+                flags.add(arg);
+            } else {
+                logger.warn("Ignoring unknown option {}", arg);
+            }
+        }
+        return new Options(flags, values, positional);
+    }
+
+    public static void main(String[] args) {
+        Options options;
+        try {
+            options = parseOptions(args);
+        } catch (IllegalArgumentException e) {
+            System.out.println(e.getMessage());
+            printUsage();
+            System.exit(1);
+            return;
+        }
+        callbackTargets = !options.has("--no-callback-targets");
+        siteFacts = !options.has("--no-site-facts");
+        noLoopFacts = options.has("--no-loop-facts");
+        annotateDirs = options.value("--annotate-loop-facts");
+        boolean userFacts = options.has("--user-facts");
+        args = options.positional().toArray(String[]::new);
         if (args.length < 2) {
             printUsage();
             System.exit(1);
@@ -267,9 +323,7 @@ public class Main {
         logger.info("Found entry class: {}", entryClass.getType());
 
         // Get the entry method
-        Optional<? extends SootMethod> entryMethodOpt = entryClass.getMethods().stream()
-                .filter(m -> m.getName().equals(entryMethodName))
-                .findFirst();
+        Optional<? extends SootMethod> entryMethodOpt = entryMethod(entryClass, entryMethodName);
 
         if (!entryMethodOpt.isPresent()) {
             logger.error("Entry method not found: {}", entryMethodName);
@@ -277,6 +331,9 @@ public class Main {
         }
 
         SootMethod entryMethod = entryMethodOpt.get();
+        logger.info("Entry method: {}", entryMethod.getSignature());
+        // Output files are named by the method name alone, also for an entry given as name(desc).
+        entryMethodName = entryMethod.getName();
 
         // Step 3: Choose extractor based on analysis type
         CFGExtractor extractor;
@@ -403,6 +460,29 @@ public class Main {
         } // End of if-else for analysis type
     }
 
+    /**
+     * The entry method: {@code name(desc)} (a JVM descriptor, e.g. {@code drive(Ljava/lang/String;)V})
+     * selects that overload; a plain name selects the first method of that name, as before, and
+     * warns when there are several.
+     */
+    static Optional<? extends SootMethod> entryMethod(JavaSootClass entryClass, String entry) {
+        int paren = entry.indexOf('(');
+        if (paren >= 0) {
+            String name = entry.substring(0, paren), desc = entry.substring(paren);
+            return entryClass.getMethods().stream()
+                    .filter(m -> m.getName().equals(name) && IntraProceduralCFGExtractor.jvmDescriptor(m).equals(desc))
+                    .findFirst();
+        }
+        List<? extends SootMethod> named = entryClass.getMethods().stream()
+                .filter(m -> m.getName().equals(entry))
+                .toList();
+        if (named.size() > 1) {
+            logger.warn("Entry method name {} has {} overloads {}; taking the first, give name(desc) to choose",
+                    entry, named.size(), named.stream().map(m -> entry + IntraProceduralCFGExtractor.jvmDescriptor(m)).toList());
+        }
+        return named.stream().findFirst();
+    }
+
     private static void printUsage() {
         System.out.println("CFG Extractor - Extract Control Flow Graphs from Java bytecode");
         System.out.println();
@@ -414,11 +494,12 @@ public class Main {
         System.out.println("  input-path    : Directory containing .class files (e.g., target/)");
         System.out.println("  output-dir    : Directory to write JSON output files");
         System.out.println("  entry-class   : Entry point class name (default: Main)");
-        System.out.println("  entry-method  : Entry point method name (default: main)");
+        System.out.println("  entry-method  : Entry point method name, or name(desc) with a JVM descriptor to pick an overload (default: main)");
         System.out.println("  analysis-type : 'intra' for per-method CFGs, 'inter' for combined (default: intra)");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -jar cfg-extractor.jar target/ output/ Main main intra");
         System.out.println("  java -jar cfg-extractor.jar target/ output/ Main main inter");
+        System.out.println("  java -jar cfg-extractor.jar target/ output/ Drive 'drive(Ljava/lang/String;)V' inter");
     }
 }

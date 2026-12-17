@@ -299,7 +299,7 @@ public class IntraProceduralCFGExtractor implements CFGExtractor {
         return new CFGNode(nodeId, stmtString, stmtType, PhantomGuardEmitter.lineNumberOf(stmt));
     }
 
-    static String jvmDescriptor(SootMethod method) {
+    public static String jvmDescriptor(SootMethod method) {
         StringBuilder d = new StringBuilder("(");
         for (sootup.core.types.Type p : method.getParameterTypes()) {
             d.append(jvmDescriptor(p));

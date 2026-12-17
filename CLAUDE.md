@@ -11,6 +11,10 @@ execution. See `INTER_PROCEDURAL.md` for the graph format and how it is built.
 java -ea -jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar <classes-dir> <out-dir> <MainClass> main inter
 ```
 
+- The entry method is a name (the first method of that name, with a warning if it is
+  overloaded) or `name(desc)` with a JVM descriptor, e.g. `drive(Ljava/lang/String;)V`; the output
+  file is named by the name alone. Options (`--...`) may come anywhere; one with a value
+  (`Main.VALUE_OPTIONS`) takes `--opt value` or `--opt=value`.
 - Always use `-ea` when testing. The code relies on `assert` for invariant checks, and those
   failures are real bugs.
 - SWAT runs the jar straight from `build/libs/` (without `-ea`, with a 120 s timeout), so
