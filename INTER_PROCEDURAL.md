@@ -206,6 +206,12 @@ throwables on a new object (not `super(...)`). Charsets and system properties lo
 stay sites. String concatenation is decided by the argument definitions, not by the pure-call
 rule (which reads the inferred local types). `metadata.libraryCallSites` counts both kinds.
 
+With SWAT's instrumentation scope (`--instrumented-include/-exclude`, `ApplicationScope`), the
+classpath classes outside it are library code too, unless the graph must keep them (an assert,
+reflection, a reference to application code, see CLAUDE.md "Instrumentation scope"). Application
+overrides of their methods are callbacks as above; their fields and static initializers are library
+state (`g:lib`).
+
 ### 8. Branch Keys
 
 Every branch node (an `if`, a switch case, a phantom guard) and every call site has a `key`:

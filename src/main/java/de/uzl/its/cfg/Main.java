@@ -68,7 +68,8 @@ public class Main {
             "--no-callback-targets", "--no-site-facts", "--no-loop-facts", "--user-facts");
 
     /** Options with a value, given as {@code --option value} or {@code --option=value}. */
-    static final java.util.Set<String> VALUE_OPTIONS = java.util.Set.of("--annotate-loop-facts");
+    static final java.util.Set<String> VALUE_OPTIONS = java.util.Set.of("--annotate-loop-facts",
+            "--instrumented-include", "--instrumented-exclude");
 
     /** The command line split into flags, option values and positional arguments. */
     record Options(java.util.Set<String> flags, Map<String, String> values, List<String> positional) {
@@ -131,6 +132,11 @@ public class Main {
         noLoopFacts = options.has("--no-loop-facts");
         annotateDirs = options.value("--annotate-loop-facts");
         boolean userFacts = options.has("--user-facts");
+        String include = options.value("--instrumented-include");
+        String exclude = options.value("--instrumented-exclude");
+        ApplicationScope scope = include == null && exclude == null ? null
+                : new ApplicationScope(ApplicationScope.parseList(include), ApplicationScope.parseList(exclude));
+        ApplicationScope.install(null);
         args = options.positional().toArray(String[]::new);
         if (args.length < 2) {
             printUsage();
@@ -178,6 +184,18 @@ public class Main {
                 de.uzl.its.cfg.facts.UserFacts facts = de.uzl.its.cfg.facts.UserFacts.read(classpath);
                 de.uzl.its.cfg.facts.UserFacts.install(facts);
                 logger.info("User facts: {}", facts.describe());
+            }
+
+            // The application set: SWAT's instrumentation scope and what the graph must keep
+            // expanding; the rest of the classpath is library code (see ApplicationScope)
+            if (scope != null) {
+                List<Path> classpath = new java.util.ArrayList<>();
+                for (String entry : inputPath.split(File.pathSeparator)) {
+                    if (!entry.isEmpty()) {
+                        classpath.add(Paths.get(entry));
+                    }
+                }
+                ApplicationScope.install(scope.resolve(classpath, entryClassName));
             }
 
             // Run analysis
@@ -290,8 +308,19 @@ public class Main {
                 logger.warn("Skipping classpath entry (not a directory or archive): {}", entryPath);
                 continue;
             }
-            inputLocations.add(PathBasedAnalysisInputLocation.create(entryPath, SourceType.Application,
-                    APPLICATION_BODY_INTERCEPTORS, ignoredPathsFor(entryPath, outputDir)));
+            ApplicationScope.Result scope = ApplicationScope.current();
+            if (scope == null) {
+                inputLocations.add(PathBasedAnalysisInputLocation.create(entryPath, SourceType.Application,
+                        APPLICATION_BODY_INTERCEPTORS, ignoredPathsFor(entryPath, outputDir)));
+            } else {
+                // The entry's application classes and its library classes, in classpath order
+                inputLocations.add(new FilteredInputLocation(PathBasedAnalysisInputLocation.create(entryPath,
+                        SourceType.Application, APPLICATION_BODY_INTERCEPTORS, ignoredPathsFor(entryPath, outputDir)),
+                        scope::isApplication));
+                inputLocations.add(new FilteredInputLocation(PathBasedAnalysisInputLocation.create(entryPath,
+                        SourceType.Library, APPLICATION_BODY_INTERCEPTORS, ignoredPathsFor(entryPath, outputDir)),
+                        name -> !scope.isApplication(name)));
+            }
         }
         if (inputLocations.isEmpty()) {
             throw new IllegalArgumentException("No usable classpath entries in: " + inputPath);
@@ -496,7 +525,7 @@ public class Main {
         System.out.println();
         System.out.println("Usage:");
         System.out.println(
-                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts]");
+                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts] [--instrumented-include <p/q:...>] [--instrumented-exclude <p/q:...>]");
         System.out.println();
         System.out.println("Arguments:");
         System.out.println("  input-path    : Directory containing .class files (e.g., target/)");
@@ -504,6 +533,8 @@ public class Main {
         System.out.println("  entry-class   : Entry point class name (default: Main)");
         System.out.println("  entry-method  : Entry point method name, or name(desc) with a JVM descriptor to pick an overload (default: main)");
         System.out.println("  analysis-type : 'intra' for per-method CFGs, 'inter' for combined (default: intra)");
+        System.out.println("  --instrumented-include/--instrumented-exclude : SWAT's instrumentation scope (slash prefixes,");
+        System.out.println("                  ':'-separated); the rest of the classpath is library code (see ApplicationScope)");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -jar cfg-extractor.jar target/ output/ Main main intra");

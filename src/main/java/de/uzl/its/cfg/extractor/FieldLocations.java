@@ -35,6 +35,9 @@ import java.util.Set;
  * name and type cannot be resolved (a class missing from the view), its field could be any field
  * of that name and type, so all of them fall back to the coarse location {@code f:<name>:<type>}.
  *
+ * <p>A field declared in a classpath library class (SWAT's instrumentation scope, see
+ * ApplicationScope) is library state, {@code g:lib}.
+ *
  * <p>Runs on the finished graph, when all references are known: the facts of statements, phantom
  * guards and switch cases, and the effects of static initializers and callbacks on the nodes.
  */
@@ -74,7 +77,9 @@ final class FieldLocations {
         for (String reference : references) {
             Reference ref = Reference.parse(reference);
             Optional<ClassType> declaring = declaringClass(ref.owner(), ref.name(), ref.type());
-            if (declaring.isPresent()) {
+            if (declaring.isPresent() && isClasspathLibrary(declaring.get())) {
+                declared.put(reference, DataflowFacts.LIB);
+            } else if (declaring.isPresent()) {
                 declared.put(reference, "f:" + declaring.get().getFullyQualifiedName() + "." + ref.name()
                         + ":" + ref.type());
             } else {
@@ -83,16 +88,36 @@ final class FieldLocations {
                         reference, ref.name() + ":" + ref.type());
             }
         }
+        // A coarse name:type that may be a library field is library state as a whole
+        Set<String> library = new HashSet<>();
+        for (String reference : references) {
+            Reference ref = Reference.parse(reference);
+            if (DataflowFacts.LIB.equals(declared.get(reference))) {
+                library.add(ref.name() + ":" + ref.type());
+            }
+        }
         Map<String, String> location = new HashMap<>();
         for (String reference : references) {
             Reference ref = Reference.parse(reference);
             String key = ref.name() + ":" + ref.type();
-            location.put(reference, coarse.contains(key) ? "f:" + key : declared.get(reference));
+            location.put(reference, !coarse.contains(key) ? declared.get(reference)
+                    : library.contains(key) ? DataflowFacts.LIB : "f:" + key);
         }
 
         for (CFGNode node : graph.getNodes()) {
             forEachLocation(node, l -> location.getOrDefault(l, l));
         }
+    }
+
+    /**
+     * A field of a classpath class that is library code under SWAT's instrumentation scope
+     * (ApplicationScope) is library state, {@code g:lib}: library calls change it without saying
+     * so (they write {@code g:lib}), and its initializer is library code too. JDK fields keep
+     * their own locations, as without a scope.
+     */
+    private static boolean isClasspathLibrary(ClassType declaring) {
+        de.uzl.its.cfg.ApplicationScope.Result scope = de.uzl.its.cfg.ApplicationScope.current();
+        return scope != null && scope.isClasspathLibrary(declaring.getFullyQualifiedName());
     }
 
     /**

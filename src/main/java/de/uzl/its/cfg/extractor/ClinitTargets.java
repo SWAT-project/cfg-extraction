@@ -270,6 +270,36 @@ final class ClinitTargets {
         return result.stream().filter(this::isApplicationClass).collect(Collectors.toList()).stream();
     }
 
+    /**
+     * Whether initializing {@code type} may run the static initializer of a classpath class that is
+     * library code under SWAT's instrumentation scope (ApplicationScope): the class itself or one of
+     * its supertypes. That initializer is not followed here (library code reaches no assert and
+     * knows no application code, ApplicationScope), but it may call back into the application and
+     * change library state, like a library call. Always false without a scope (the JDK's
+     * initializers are assumed to do neither).
+     */
+    boolean initializesClasspathLibrary(ClassType type) {
+        de.uzl.its.cfg.ApplicationScope.Result scope = de.uzl.its.cfg.ApplicationScope.current();
+        if (scope == null) {
+            return false;
+        }
+        if (scope.isClasspathLibrary(type.getFullyQualifiedName())) {
+            return true;
+        }
+        try {
+            return Stream.concat(hierarchy.superClassesOf(type), hierarchy.implementedInterfacesOf(type))
+                    .anyMatch(t -> scope.isClasspathLibrary(t.getFullyQualifiedName()));
+        } catch (RuntimeException e) {
+            return false; // not in the view: not on the classpath
+        }
+    }
+
+    /** Whether {@code stmt} may initialize a class whose initialization runs classpath library code. */
+    boolean triggersClasspathLibrary(Stmt stmt) {
+        return de.uzl.its.cfg.ApplicationScope.current() != null
+                && triggeredClasses(stmt).stream().anyMatch(this::initializesClasspathLibrary);
+    }
+
     boolean isApplicationClass(ClassType type) {
         return view.getClass(type).map(SootClass::isApplicationClass).orElse(false);
     }

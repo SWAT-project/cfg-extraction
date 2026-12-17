@@ -404,7 +404,8 @@ final class DataflowFacts {
             facts.pair(defined, base);
             return;
         }
-        if (name.equals("<init>") && sig.getParameterTypes().stream().allMatch(DataflowFacts::isValueTypeOrPrimitiveArray)) {
+        if (name.equals("<init>") && sig.getParameterTypes().stream().allMatch(DataflowFacts::isValueTypeOrPrimitiveArray)
+                && !isClasspathLibrary(owner)) {
             // A library constructor given no application object (an exception with a message, a
             // StringBuilder): it initializes a new library object and runs no application code.
             Set<String> written = new LinkedHashSet<>(allLibraryState());
@@ -451,6 +452,15 @@ final class DataflowFacts {
             all.add(LibraryFacts.location(f));
         }
         return all;
+    }
+
+    /**
+     * A class on the classpath that is library code under SWAT's instrumentation scope
+     * (ApplicationScope): its constructors run third-party code, which may call back.
+     */
+    private static boolean isClasspathLibrary(String owner) {
+        de.uzl.its.cfg.ApplicationScope.Result scope = de.uzl.its.cfg.ApplicationScope.current();
+        return scope != null && scope.isClasspathLibrary(owner);
     }
 
     static boolean isLibraryState(String location) {
@@ -614,6 +624,18 @@ final class DataflowFacts {
                         && arrayType.getBaseType() instanceof PrimitiveType;
     }
 
+    /**
+     * What the static initializer of a classpath library class (instrumentation scope, see
+     * ApplicationScope) may do: like a heap library call, change library state and call back.
+     */
+    private Effects classpathLibraryInitEffects() {
+        Effects effects = new Effects();
+        effects.writes.addAll(allLibraryState());
+        effects.reads.addAll(allLibraryState());
+        effects.add(callbackEffects());
+        return effects;
+    }
+
     /** What the library may run through callbacks into the application (see CallbackTargets). */
     private Effects callbackEffects() {
         if (callbackEffects == null) {
@@ -632,6 +654,9 @@ final class DataflowFacts {
         Effects effects = new Effects();
         if (!type.equals(entryClass)) {
             effects.add(transitiveEffects(clinits.initializers(type, entryClass)));
+            if (clinits.initializesClasspathLibrary(type)) {
+                effects.add(classpathLibraryInitEffects());
+            }
         }
         clinitEffects.put(type, effects);
         return effects;
@@ -692,6 +717,15 @@ final class DataflowFacts {
                 for (ClassType triggered : ClinitTargets.triggeredClasses(stmt)) {
                     if (!triggered.equals(entryClass)) {
                         next.addAll(clinits.initializers(triggered, entryClass));
+                        if (clinits.initializesClasspathLibrary(triggered)) {
+                            // A classpath library initializer: library state, and callbacks (below)
+                            effects.writes.addAll(allLibraryState());
+                            effects.reads.addAll(allLibraryState());
+                            if (!callbacksQueued) {
+                                callbacksQueued = true;
+                                next.addAll(CallbackTargets.candidates(view));
+                            }
+                        }
                     }
                 }
             }

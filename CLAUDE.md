@@ -14,7 +14,8 @@ java -ea -jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar <classes-dir> <out-d
 - The entry method is a name (the first method of that name, with a warning if it is
   overloaded) or `name(desc)` with a JVM descriptor, e.g. `drive(Ljava/lang/String;)V`; the output
   file is named by the name alone. Options (`--...`) may come anywhere; one with a value
-  (`Main.VALUE_OPTIONS`) takes `--opt value` or `--opt=value`.
+  (`Main.VALUE_OPTIONS`) takes `--opt value` or `--opt=value`. `--instrumented-include/-exclude`
+  make the rest of the classpath library code (see "Instrumentation scope").
 - Always use `-ea` when testing. The code relies on `assert` for invariant checks, and those
   failures are real bugs.
 - SWAT runs the jar straight from `build/libs/` (without `-ea`, with a 120 s timeout), so
@@ -141,6 +142,43 @@ family or by allocation site with an escape check, belongs in `DataflowFacts`; s
 swat-benchmarks/RESULTS.md, relevance "Open"; hand-written library facts split it by family, see
 "Hand-written facts"), fields are by declaring class, name and type (no points-to analysis, see
 `FieldLocations`).
+
+## Instrumentation scope (`ApplicationScope`, `--instrumented-include/-exclude`)
+
+Without these options the whole classpath is application code (expanded), the JDK library. The
+walk needs the graph to expand exactly what SWAT's executor instruments, so the options give the
+executor's scope and the rest of the classpath becomes library code, like the JDK.
+
+- **CLI contract (for SWAT's drivers; not wired there yet):** `--instrumented-include <list>` and
+  `--instrumented-exclude <list>`, each the executor's *effective* `instrumentation.includePackages`
+  / `excludePackages` array (after its `-D`, config-file and default lookup) joined with `:`,
+  slash-separated prefixes, exactly as `Config.readList` splits them (`split(":")`, so `""` is
+  `[""]`, which matches like an empty list). The scope is on iff either option is given; a missing
+  one is an empty list. The classpath must be the one the executor runs (the prepared one), with
+  every jar: trimming jars hides callbacks. A consumer that passes the scope must reject the graph
+  (no SA) if its metadata has a non-empty `libraryAsyncEntries` (library classes that may run
+  code outside main's call tree; same as a matching call site in `SAGraph.async_entry_sites`).
+- **The rule:** `ApplicationScope.instrumented` ports `Util.shouldInstrument` (longest `startsWith`
+  prefix wins, a tie goes to exclude, no includes = everything not excluded; without its two
+  SWAT special cases). Change both together (the spec's prefix table).
+- **Kept as application (pulled in, may desync, which is sound):** the carve-outs
+  `org/sosy_lab/sv_benchmarks/`, `de/uzl/its/swat/annotations/`, `de/uzl/its/sinkcheck/` (modelled
+  by name); hazards, which library code must not be: a class naming `java/lang/AssertionError`, a
+  reflective call (`isReflectiveCall`), an `invokedynamic` other than lambda or concatenation, a
+  `@Target` method; any class naming (CONSTANT_Class) an application class, transitively; the
+  entry class. Scan with ASM over every class on the classpath, first definition wins.
+- **Library classes on the classpath** (`Result.isClasspathLibrary`): Main splits each entry into
+  an application and a library `FilteredInputLocation` (SootUp takes the SourceType per location),
+  so every `isApplicationClass()` agrees. Their fields are `g:lib` (`FieldLocations`), their static
+  initializers do what a heap library call does (`DataflowFacts.clinitEffects`) and a statement
+  that may run one is a library call site (`ClinitTargets.triggersClasspathLibrary`); their
+  constructors get callback effects even with value arguments. The JDK is unchanged.
+- **Metadata:** `scope` (`include`, `exclude`, `application`, `library`, `pulledInCount`, the first
+  50 `pulledIn` with the reason, `asyncLibraryClasses`) and `libraryAsyncEntries`.
+- **Tests:** `ApplicationScopeSpec`; SWAT's `swat-benchmarks/sa-soundness/scope-*` exercise it
+  end to end once SWAT passes the options (today they run with the whole classpath expanded).
+- **Not handled:** nested jars (Spring Boot `BOOT-INF/lib`); classes only loaded by name from
+  non-class resources (the JDK assumption, now also for third-party code).
 
 ## Prepared classes
 

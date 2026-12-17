@@ -176,6 +176,15 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         libraryCallSites.put("mayCallBack", libraryCallSiteIds.size());
         libraryCallSites.put("cannotCallBack", libraryCallSitesWithoutCallback);
         combinedCFG.addMetadata("libraryCallSites", libraryCallSites);
+        de.uzl.its.cfg.ApplicationScope.Result scope = de.uzl.its.cfg.ApplicationScope.current();
+        if (scope != null) {
+            combinedCFG.addMetadata("scope", scope.metadata());
+            if (!scope.asyncLibraryClasses().isEmpty()) {
+                // Library code that may run application code outside main's call tree: the graph
+                // cannot show it, so SWAT must not use the graph (SAGraph.async_entry_sites)
+                combinedCFG.addMetadata("libraryAsyncEntries", scope.asyncLibraryClasses());
+            }
+        }
 
         de.uzl.its.cfg.facts.UserFacts userFacts = de.uzl.its.cfg.facts.UserFacts.current();
         if (userFacts.enabled()) {
@@ -368,6 +377,14 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 String nodeId = oldToNewId.get(nodeIdsByStmt.get(stmt));
                 logger.info("'{}' in {} may run a static initializer that reaches an assert", stmt, methodSig);
                 this.assertionPointIds.add(nodeId);
+            }
+            // The initializer of a classpath library class (instrumentation scope) is library code
+            // that may call back, like a library call
+            if (clinitTargets.triggersClasspathLibrary(stmt)) {
+                String nodeId = oldToNewId.get(nodeIdsByStmt.get(stmt));
+                if (!libraryCallSiteIds.contains(nodeId)) {
+                    libraryCallSiteIds.add(nodeId);
+                }
             }
         }
 
