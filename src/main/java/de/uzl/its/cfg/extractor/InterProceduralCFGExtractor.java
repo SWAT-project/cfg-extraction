@@ -9,6 +9,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
+import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
+import sootup.core.jimple.common.expr.JStaticInvokeExpr;
 import sootup.core.jimple.common.stmt.Stmt;
 import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
@@ -57,6 +59,8 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     private DataflowFacts dataflowFacts;
     /** Library call sites (not expanded), and whether they may call back into an assert (see CallbackTargets). */
     private final List<String> libraryCallSiteIds = new ArrayList<>();
+    /** Static and special calls whose target the named class only inherits (see ReceiverTypeResolver.resolveNamed). */
+    private int callsResolvedThroughSupertype = 0;
     private boolean callbackTargets = true;
 
     /** Whether to count library calls as assertion points when a callback may reach an assert. */
@@ -171,6 +175,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
             combinedCFG.addMetadata("raiseSites", intraExtractor.raiseStats.asMap());
         }
         combinedCFG.addMetadata("methodCount", this.processedMethods.size());
+        combinedCFG.addMetadata("callsResolvedThroughSupertype", callsResolvedThroughSupertype);
         // Nodes carry data-flow facts (DataflowFacts) for SWAT's relevance analysis; the version
         // changes whenever their meaning does.
         combinedCFG.addMetadata("dataflowFacts", 1);
@@ -420,6 +425,11 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
 
             ReceiverTypeResolver.Dispatch dispatch = receiverTypeResolver.resolve(method, stmt);
             Optional<MethodSignature> calleeSigOpt = dispatch.getInlinableTarget();
+            AbstractInvokeExpr invoke = getInvokeExpr(stmt).get();
+            if ((invoke instanceof JStaticInvokeExpr || invoke instanceof JSpecialInvokeExpr) && calleeSigOpt.isPresent()
+                    && !calleeSigOpt.get().equals(invoke.getMethodSignature())) {
+                callsResolvedThroughSupertype++;
+            }
 
             List<MethodSignature> calleeSigs;
             Optional<Set<MethodSignature>> exactTargets = dispatch.getExactTargets();

@@ -104,7 +104,10 @@ Library calls are leaf calls, but if an application method library code may call
 override of a library method, a lambda) can reach an assert, every library call counts as an
 assertion point (`CallbackTargets`; off with `--no-callback-targets`). A call site with several
 known application targets gets a CALL edge to each (see `INTER_PROCEDURAL.md`, Dispatch
-Resolution).
+Resolution). Static and special calls are resolved like the JVM from the class the bytecode names
+(an inherited static, `super.m()` declared further up or as a default method), not looked up in it
+alone (`ReceiverTypeResolver.resolveNamed`, `CallResolutionSpec`; graph metadata
+`callsResolvedThroughSupertype`).
 
 Exceptions without a phantom guard (casts, null dereferences, exceptions thrown by library calls,
 Errors) are modelled as pseudo exception types (`PseudoExceptions`, see `INTER_PROCEDURAL.md`):

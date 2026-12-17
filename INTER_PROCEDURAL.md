@@ -54,6 +54,19 @@ The analysis is flow-insensitive and gives up rather than guessing. A receiver r
 an array, or a parameter has no traceable origin, so it falls back on the declared type plus its
 concrete application subtypes.
 
+Static and special calls have no dynamic dispatch, but the class the bytecode names need not
+declare the method: javac names the class the call is written against (`invokestatic Sub.check`
+for a static inherited from `Base`; `super.m()` names the direct superclass even when `m` is
+declared further up or is an interface default). The view finds a method only in its declaring
+class, so these are resolved like the JVM (`ReceiverTypeResolver.resolveNamed`): invokestatic up
+the superclass chain (JVMS 5.4.3.3, no default methods), invokespecial up the chain and then the
+most specific default method. A chain that leaves the view (a library class missing from the
+classpath) gives the library leaf, unless an application default method could run instead; a
+chain in the view without the method (a linkage error at run time) gives an incomplete call site.
+Before 2026-12 these calls were library leaves, hiding the callee: a false SAFE for an assert
+behind one (swat-benchmarks `sa-soundness/inherited-static`, `super-grandparent`, `super-default`)
+and a desync where it ran (Vul4J 44). `metadata.callsResolvedThroughSupertype` counts them.
+
 Each call site ends up in one of these states:
 
 | State | CALL/RETURN edges | Marked incomplete |

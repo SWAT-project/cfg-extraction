@@ -281,10 +281,10 @@ public class ReceiverTypeResolver {
             return dispatchOn(caller, (Local) arg, createObject, visiting);
         }
 
-        // staticinvoke and specialinvoke (constructors, super calls, private methods) name their
-        // target outright -- there is no dynamic dispatch to resolve.
+        // staticinvoke and specialinvoke (constructors, super calls, private methods) have no
+        // dynamic dispatch, but the class they name need not declare the method: see resolveNamed.
         if (invoke instanceof JStaticInvokeExpr || invoke instanceof JSpecialInvokeExpr) {
-            return new Dispatch(Set.of(declared), Precision.EXACT);
+            return resolveNamed(declared, invoke instanceof JStaticInvokeExpr);
         }
 
         if (!(invoke instanceof AbstractInstanceInvokeExpr)) {
@@ -295,6 +295,79 @@ public class ReceiverTypeResolver {
 
         // we should now be left with an invokevirtual or an invokeinterface
         return dispatchOn(caller, ((AbstractInstanceInvokeExpr) invoke).getBase(), declared, visiting);
+    }
+
+    /**
+     * The method a static or special call runs, resolved like the JVM from the class the bytecode
+     * names. javac names the class the call is written against, not the declaring one: an inherited
+     * static called unqualified or through a subclass ({@code invokestatic Sub.check}, declared in
+     * {@code Base}), and {@code super.m()} names the direct superclass even when {@code m} is
+     * declared further up or is an interface default ({@code invokespecial Mid.m}). The view only
+     * finds a method in the class that declares it.
+     *
+     * <ul>
+     *   <li>{@code <init>}, or a method the named class declares: that method (the fast path, so
+     *       every call that resolved before resolves the same).</li>
+     *   <li>invokestatic: the first class of the superclass chain that declares the sub-signature
+     *       (JVMS 5.4.3.3); static interface methods are not inherited, and an instance method
+     *       found first raises IncompatibleClassChangeError. No default-method fallback.</li>
+     *   <li>invokespecial: the superclass chain, then the most specific default method of the
+     *       superinterfaces ({@link #dispatch}, JVMS 6.5 selection), for {@code super.di()} and
+     *       {@code I.super.dj()}.</li>
+     *   <li>The chain leaves the view (a library class missing from the classpath): what runs
+     *       there is library code, a leaf, as before. For invokespecial only if no application
+     *       default method could be the target instead; otherwise nothing is known.</li>
+     *   <li>The whole chain is in the view and nothing matches (an inconsistent classpath, a
+     *       linkage error at run time): nothing is known, so the call site is marked incomplete.</li>
+     * </ul>
+     */
+    private Dispatch resolveNamed(MethodSignature declared, boolean isStatic) {
+        if (declared.getName().equals("<init>") || view.getMethod(declared).isPresent()) {
+            return new Dispatch(Set.of(declared), Precision.EXACT);
+        }
+        MethodSubSignature subSignature = declared.getSubSignature();
+        ClassType type = declared.getDeclClassType();
+        boolean leftView = false;
+        Optional<? extends SootMethod> found = Optional.empty();
+        Set<ClassType> seen = new HashSet<>();
+        while (type != null && seen.add(type)) {
+            Optional<? extends SootClass> c = view.getClass(type);
+            if (c.isEmpty()) {
+                leftView = true;
+                break;
+            }
+            // invokespecial's selection skips static methods; invokestatic's resolution takes the
+            // first declaration and checks it afterwards.
+            found = c.get().getMethod(subSignature).filter(m -> isStatic || !m.isStatic());
+            if (found.isPresent()) {
+                break;
+            }
+            type = c.get().getSuperclass().orElse(null);
+        }
+        if (found.isPresent()) {
+            SootMethod m = found.get();
+            if (m.isStatic() != isStatic || m.isAbstract()) {
+                // IncompatibleClassChangeError or AbstractMethodError at run time
+                return new Dispatch(Set.of(), Precision.NONE);
+            }
+            logger.debug("{}invoke {} resolved to {}", isStatic ? "static" : "special", declared, m.getSignature());
+            return new Dispatch(Set.of(m.getSignature()), Precision.EXACT);
+        }
+        if (isStatic) {
+            return leftView ? new Dispatch(Set.of(declared), Precision.EXACT) : new Dispatch(Set.of(), Precision.NONE);
+        }
+        // invokespecial: no class of the chain declares it, so a superinterface's default method
+        // runs, unless a class of the chain outside the view declares it.
+        Optional<MethodSignature> byDefault = dispatch(declared.getDeclClassType(), subSignature)
+                .filter(t -> view.getClass(t.getDeclClassType()).map(SootClass::isInterface).orElse(false));
+        if (!leftView) {
+            return byDefault.map(t -> new Dispatch(Set.of(t), Precision.EXACT))
+                    .orElseGet(() -> new Dispatch(Set.of(), Precision.NONE));
+        }
+        if (byDefault.isPresent() && isApplicationType(byDefault.get().getDeclClassType())) {
+            return new Dispatch(Set.of(), Precision.NONE);
+        }
+        return new Dispatch(Set.of(declared), Precision.EXACT);
     }
 
     static final String VERIFIER = "org.sosy_lab.sv_benchmarks.Verifier";
