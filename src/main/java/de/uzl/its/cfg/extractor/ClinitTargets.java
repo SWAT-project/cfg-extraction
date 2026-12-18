@@ -32,7 +32,8 @@ import sootup.java.core.views.JavaView;
  *
  * <p>A {@code <clinit>} is never called explicitly: the JVM runs it when a class is first used.
  * So it is not in the graph, and an assert inside it would be unreachable, and every path to the
- * statement that triggers it pruned. SWAT masks the initializer's own branches in its walk, so
+ * statement that triggers it pruned (with {@code --sinks}, a sink call counts as an assertion point
+ * here too, see SinkCalls). SWAT masks the initializer's own branches in its walk, so
  * the graph need not describe them; it only has to keep the paths to a trigger interesting. That
  * is what {@link #triggersTarget} answers: a statement that may initialize a class whose
  * initializer (or one of its supertypes') may reach an assert is itself an assertion point.
@@ -52,11 +53,21 @@ final class ClinitTargets {
     /** The class whose initializer has run before the analysed entry method starts. */
     private final ClassType entryClass;
     private final Map<ClassType, Boolean> initReachesTarget = new HashMap<>();
+    /**
+     * Statements that are target points besides an AssertionError allocation (and a user
+     * {@code @Target}): sink calls with {@code --sinks} (SinkCalls); none by default.
+     */
+    private final java.util.function.Predicate<Stmt> isTarget;
 
     ClinitTargets(JavaView view, ClassType entryClass) {
+        this(view, entryClass, stmt -> false);
+    }
+
+    ClinitTargets(JavaView view, ClassType entryClass, java.util.function.Predicate<Stmt> isTarget) {
         this.view = view;
         this.hierarchy = view.getTypeHierarchy();
         this.entryClass = entryClass;
+        this.isTarget = isTarget;
     }
 
     /** Whether {@code stmt} may run a static initializer that can reach an assertion point. */
@@ -167,7 +178,7 @@ final class ClinitTargets {
                 continue;
             }
             for (Stmt stmt : method.getBody().getControlFlowGraph().getStmts()) {
-                if (isAssertionAllocation(stmt)) {
+                if (isAssertionAllocation(stmt) || isTarget.test(stmt)) {
                     return true;
                 }
                 for (ClassType touched : triggeredClasses(stmt)) {

@@ -210,14 +210,16 @@ build.dependsOn precheckJar
 // The loop facts (de.uzl.its.cfg.loops) alone, without dependencies, for SWAT's executor: it
 // bundles this jar (and its own ASM) to read the facts file and to compute the facts of classes
 // the file does not have. The fat jar has the same classes and writes the file (LoopFactsMain).
+// The sink list (de.uzl.its.cfg.sinks, JDK only) comes along: the executor's checks and the
+// extractor's sink targets read the same list.
 task loopsJar(type: Jar) {
     group = 'build'
-    description = 'Build the loop-facts library jar (de.uzl.its.cfg.loops, no dependencies)'
+    description = 'Build the loop-facts library jar (de.uzl.its.cfg.loops and de.uzl.its.cfg.sinks, no dependencies)'
     archiveFileName = 'cfg-extractor-loops.jar'
     manifest {
         attributes 'Implementation-Version': gitVersion()
     }
-    from(sourceSets.main.output) { include 'de/uzl/its/cfg/loops/**' }
+    from(sourceSets.main.output) { include 'de/uzl/its/cfg/loops/**'; include 'de/uzl/its/cfg/sinks/**' }
     from('LICENSE') { into 'META-INF'; rename { 'LICENSE-cfg-extraction' } }
 }
 

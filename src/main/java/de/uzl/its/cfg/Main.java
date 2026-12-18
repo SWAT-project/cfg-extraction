@@ -68,6 +68,9 @@ public class Main {
     /** --callback-rta-roots: further roots of that analysis ({@code Class.name} or {@code Class.name(desc)}, comma-separated). */
     private static String callbackRtaRoots = null;
 
+    /** --sinks: the sink list ({@code default} or a file, de.uzl.its.cfg.sinks.SinkList), or null. */
+    private static de.uzl.its.cfg.sinks.SinkList sinks = null;
+
     /** --no-loop-facts: write no loop facts. */
     private static boolean noLoopFacts = false;
 
@@ -81,7 +84,7 @@ public class Main {
 
     /** Options with a value, given as {@code --option value} or {@code --option=value}. */
     static final java.util.Set<String> VALUE_OPTIONS = java.util.Set.of("--annotate-loop-facts",
-            "--instrumented-include", "--instrumented-exclude", "--callback-rta-roots");
+            "--instrumented-include", "--instrumented-exclude", "--callback-rta-roots", "--sinks");
 
     /** The command line split into flags, option values and positional arguments. */
     record Options(java.util.Set<String> flags, Map<String, String> values, List<String> positional) {
@@ -146,6 +149,16 @@ public class Main {
         noLoopFacts = options.has("--no-loop-facts");
         annotateDirs = options.value("--annotate-loop-facts");
         boolean userFacts = options.has("--user-facts");
+        sinks = null;
+        if (options.value("--sinks") != null) {
+            try {
+                sinks = de.uzl.its.cfg.sinks.SinkList.load(options.value("--sinks"));
+            } catch (IOException | IllegalArgumentException e) {
+                System.out.println("--sinks: " + e.getMessage());
+                System.exit(1);
+                return;
+            }
+        }
         String include = options.value("--instrumented-include");
         String exclude = options.value("--instrumented-exclude");
         ApplicationScope scope = include == null && exclude == null ? null
@@ -389,6 +402,10 @@ public class Main {
             InterProceduralCFGExtractor interExtractor = new InterProceduralCFGExtractor(view,
                     Collections.singletonList(entryMethod));
             interExtractor.setCallbackTargets(callbackTargets);
+            if (sinks != null) {
+                logger.info("Sinks: {}", sinks.describe());
+                interExtractor.setSinks(sinks);
+            }
             List<Path> scanned = new java.util.ArrayList<>();
             for (String entry : inputPath.split(java.io.File.pathSeparator)) {
                 if (!entry.isEmpty()) {
@@ -575,7 +592,7 @@ public class Main {
         System.out.println();
         System.out.println("Usage:");
         System.out.println(
-                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts] [--instrumented-include <p/q:...>] [--instrumented-exclude <p/q:...>] [--no-callback-rta] [--callback-rta-roots <Class.m,...>]");
+                "  java -jar cfg-extractor.jar <input-path> <output-dir> [entry-class] [entry-method] [analysis-type] [--no-callback-targets] [--no-site-facts] [--no-loop-facts] [--annotate-loop-facts <dir>:...] [--user-facts] [--instrumented-include <p/q:...>] [--instrumented-exclude <p/q:...>] [--no-callback-rta] [--callback-rta-roots <Class.m,...>] [--sinks <file|default>]");
         System.out.println();
         System.out.println("Arguments:");
         System.out.println("  input-path    : Directory containing .class files (e.g., target/)");
@@ -588,6 +605,7 @@ public class Main {
         System.out.println("  --no-callback-rta : count every callback, not only those into objects a main entry may create");
         System.out.println("  --callback-rta-roots : further roots of that analysis, Class.method or Class.method(desc), ','-separated");
         System.out.println("                  (code that runs before the entry in the same JVM, e.g. main before a window)");
+        System.out.println("  --sinks       : sink calls (a list file, or 'default', see de.uzl.its.cfg.sinks.SinkList) are target points");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -jar cfg-extractor.jar target/ output/ Main main intra");

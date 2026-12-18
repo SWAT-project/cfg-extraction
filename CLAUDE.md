@@ -15,7 +15,8 @@ java -ea -jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar <classes-dir> <out-d
   overloaded) or `name(desc)` with a JVM descriptor, e.g. `drive(Ljava/lang/String;)V`; the output
   file is named by the name alone. Options (`--...`) may come anywhere; one with a value
   (`Main.VALUE_OPTIONS`) takes `--opt value` or `--opt=value`. `--instrumented-include/-exclude`
-  make the rest of the classpath library code (see "Instrumentation scope").
+  make the rest of the classpath library code (see "Instrumentation scope"); `--sinks <file|default>` makes
+  sink calls target points (see "Sinks").
 - Always use `-ea` when testing. The code relies on `assert` for invariant checks, and those
   failures are real bugs.
 - SWAT runs the jar straight from `build/libs/` (without `-ea`, with a 120 s timeout), so
@@ -401,6 +402,47 @@ graph.
   domains, loop invariants.
 - **Tests:** `facts/UserFactsSpec` (the stub format, the annotation reader); end to end SWAT's
   swat-benchmarks `extractor-facts`.
+
+## Sinks (`sinks`, `--sinks`)
+
+SWAT's sink checks (2026-12): calls to listed library methods (command, SQL, path injection) are
+target points, and SWAT's executor inserts a check before each one (its `SinkTransformer`, oracle
+`de.uzl.its.sinkcheck.SinkChecks`, SWAT's CLAUDE.md "Sink checks"). Without `--sinks` nothing here
+changes the graph (sweep identical).
+
+- **The list** (`sinks/SinkList`, JDK only, bundled in `cfg-extractor-loops.jar` so the executor
+  reads the same list): `owner.name(desc)` or `owner.name(*)`, a check (`path`, `command`, `sql`,
+  `canary`) and argument indices or `*`; `@canary <text>` (default `PWN`), `@default` (the default
+  list too). `checks(owner, name, desc)` gives one check per listed argument of a checkable type
+  (`String`, `String[]`, `List` for commands); none means not a sink call. `--sinks default` is
+  `DEFAULT_TEXT` (Runtime.exec, ProcessBuilder, File/FileInputStream/.../Paths.get/Path.resolve,
+  JDBC Statement/PreparedStatement/CallableStatement/Connection). Later (taint or state oracles, not
+  string checks): XML parser factories, deserialization (`ObjectInputStream.readObject`, XStream,
+  Yaml), expression languages, response writers, URLs; ZipEntry names are a source, zip-slip is the
+  path check on the `File` made from them.
+- **Matching is by the bytecode-named method** (the invoke expression's signature, before
+  `ReceiverTypeResolver`), exactly as the executor's ASM rewrite matches it (`SinkCalls`). Such a
+  call site is in `sinkPointIds` and `assertionPointIds`; so is a lambda/method-reference
+  `invokedynamic` whose implementation handle is a listed sink (SWAT's prepared classes route it
+  through a bridge with the check, so this fires only for classes seen unprepared, e.g. jars), and
+  then every library call is an assertion point too (`sinkMethodRefs`, as for a callback).
+  `ClinitTargets` takes the target predicate (`ClinitTargets(view, entry, isTarget)`): sink calls
+  in static initializers and callbacks count like an `AssertionError` allocation.
+- **`unlistedSinkOverrides`**: application calls (whole application, clinits and callbacks
+  included) naming an owner that is not listed but is a subtype or supertype of a listed owner
+  with the same name and descriptor (an inherited or implemented sink, e.g. a JDBC driver class).
+  The executor does not check those; SWAT refuses SAFE when the list is non-empty.
+- **In prepared classes** the check (`SinkChecks.x` before the call) is application code (SWAT's
+  `Prepare` adds it as an extra classpath entry; `ApplicationScope` carve-out
+  `de/uzl/its/sinkcheck/`), so its `new AssertionError` is an ordinary assertion point; the raw
+  call is marked as well (harmless), which keeps jars and the unprepared fallback sound.
+- **Metadata** (only with `--sinks`): `sinks` (`source`, `digest`, `count`), `sinkPointIds`,
+  `unlistedSinkOverrides`, `sinkMethodRefs`.
+- **Not done:** a property of its own (`no-injection`, target list `sinkPointIds` with its own
+  clinit/callback closure); sinks called from library code are out of scope by definition;
+  reflective calls of sinks are incomplete calls as before.
+- **Tests:** `sinks/SinkListSpec`, `extractor/SinkTargetsSpec`; end to end SWAT's swat-benchmarks
+  `sinks`.
 
 ## SootUp traps
 

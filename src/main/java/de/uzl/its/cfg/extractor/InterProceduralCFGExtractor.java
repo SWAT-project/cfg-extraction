@@ -72,6 +72,16 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     private List<SootMethod> callbackRtaRoots = List.of();
     /** Names in the classpath's non-class resources (InstantiatedTypes.namesInResources), null if unknown. */
     private Set<String> namesInResources = null;
+    /** The sinks ({@code --sinks}, see SinkCalls), or null. */
+    private de.uzl.its.cfg.sinks.SinkList sinkList = null;
+    private SinkCalls sinkCalls = null;
+    /** The sink calls in the graph (target points, see SinkCalls). */
+    private final List<String> sinkPointIds = new ArrayList<>();
+
+    /** Sink calls become target points (see SinkCalls); null for none (the default). */
+    public void setSinks(de.uzl.its.cfg.sinks.SinkList sinks) {
+        this.sinkList = sinks;
+    }
 
     /** See InstantiatedTypes.namesInResources. */
     public static Set<String> namesInResources(List<java.nio.file.Path> classpath) {
@@ -168,7 +178,9 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 method.getDeclaringClassType().getClassName(),
                 ControlFlowGraph.AnalysisType.INTER_PROCEDURAL);
 
-        clinitTargets = new ClinitTargets(view, method.getDeclaringClassType());
+        sinkCalls = sinkList == null ? null : new SinkCalls(sinkList, view);
+        clinitTargets = sinkCalls == null ? new ClinitTargets(view, method.getDeclaringClassType())
+                : new ClinitTargets(view, method.getDeclaringClassType(), sinkCalls::isSinkStmt);
         dataflowFacts = new DataflowFacts(view, clinitTargets, method.getDeclaringClassType());
         pseudo = PseudoExceptions.forProgram(view);
         intraExtractor.setPseudoExceptions(pseudo);
@@ -225,6 +237,9 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 combinedCFG.addMetadata("callbacksReachingAssert",
                         reaching.stream().map(m -> m.getSignature().toString()).toList());
             }
+        }
+        if (sinkCalls != null) {
+            addSinkMetadata(combinedCFG);
         }
         // How many library call sites may call back, and how many NoCallbackModel cleared
         Map<String, Integer> libraryCallSites = new LinkedHashMap<>();
@@ -501,6 +516,13 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
             assert callSiteId != null
                     : "Failed to find CFG node for call site statement: " + stmt + " in method: " + methodSig;
 
+            // A sink call (--sinks): the executor's check before it may throw (see SinkCalls)
+            if (sinkCalls != null && sinkCalls.isSinkStmt(stmt)) {
+                logger.info("Sink call '{}' in {}: a target point", stmt, methodSig);
+                sinkPointIds.add(callSiteId);
+                this.assertionPointIds.add(callSiteId);
+            }
+
             if (isReflectiveCall(getInvokeExpr(stmt).get())) {
                 // Reflection can run any application method, and the JDK code in between is not
                 // in the graph, so nothing here says which. Without the flag, an assert in the
@@ -668,6 +690,39 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                         unresolvedTargets.get(stmt));
             }
         }
+    }
+
+    /**
+     * The sink metadata ({@code --sinks}): the list, the sink calls in the graph, the method
+     * references to sinks and the calls that may run a sink under an unlisted owner (SWAT refuses
+     * SAFE for those), see SinkCalls. A method reference to a sink may be run by library code, so
+     * every library call is then a target point, as for a callback that reaches an assert.
+     */
+    private void addSinkMetadata(ControlFlowGraph combinedCFG) {
+        SinkCalls.Scan scan = sinkCalls.scan();
+        Map<String, Object> sinks = new LinkedHashMap<>();
+        sinks.put("source", sinkList.source());
+        sinks.put("digest", sinkList.digest());
+        sinks.put("count", sinkList.sinks().size());
+        combinedCFG.addMetadata("sinks", sinks);
+        combinedCFG.addMetadata("sinkPointIds", sinkPointIds);
+        combinedCFG.addMetadata("unlistedSinkOverrides", scan.unlistedOverrides());
+        if (!scan.unlistedOverrides().isEmpty()) {
+            logger.info("Calls that may run a sink under an unlisted owner (not checked): {}", scan.unlistedOverrides());
+        }
+        if (!scan.methodRefs().isEmpty()) {
+            combinedCFG.addMetadata("sinkMethodRefs", scan.methodRefs());
+            if (callbackTargets) {
+                logger.info("Method references to sinks {}: marking {} library call(s) as assertion points",
+                        scan.methodRefs(), libraryCallSiteIds.size());
+                for (String id : libraryCallSiteIds) {
+                    if (!assertionPointIds.contains(id)) {
+                        assertionPointIds.add(id);
+                    }
+                }
+            }
+        }
+        logger.info("Sinks: {}; {} sink call(s) in the graph", sinkList.describe(), sinkPointIds.size());
     }
 
     /**
