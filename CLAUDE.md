@@ -132,7 +132,8 @@ alone (`ReceiverTypeResolver.resolveNamed`, `CallResolutionSpec`; graph metadata
 counts only if the program may create an object library code could call it on: a rapid type
 analysis from the entry collects the instantiated application classes and the reachable methods
 (callback candidates of live classes included) to a fixed point. The rest are logged and listed in
-metadata `callbacksDroppedByRta` (for SWAT: a callback into one at run time refutes the analysis),
+metadata `callbacksDroppedByRta` (SWAT: a callback into one at run time refutes the analysis,
+`SAGraph.refuted_by_callbacks`; likewise one from a library call site with `noCallback`),
 `callbackRta` = {state, reason, counts}. Rules that must stay sound:
 - **Roots:** only a `static main(String[])` entry, plus its class's initializer; any other entry is
   `not_applied` unless `--callback-rta-roots Class.m[(desc)],...` names the code that ran before it
@@ -184,8 +185,8 @@ Without these options the whole classpath is application code (expanded), the JD
 walk needs the graph to expand exactly what SWAT's executor instruments, so the options give the
 executor's scope and the rest of the classpath becomes library code, like the JDK.
 
-- **CLI contract (for SWAT's drivers; not wired there yet):** `--instrumented-include <list>` and
-  `--instrumented-exclude <list>`, each the executor's *effective* `instrumentation.includePackages`
+- **CLI contract (SWAT's drivers pass it, `svcomp/InstrumentationScope.py`):**
+  `--instrumented-include <list>` and `--instrumented-exclude <list>`, each the executor's *effective* `instrumentation.includePackages`
   / `excludePackages` array (after its `-D`, config-file and default lookup) joined with `:`,
   slash-separated prefixes, exactly as `Config.readList` splits them (`split(":")`, so `""` is
   `[""]`, which matches like an empty list). The scope is on iff either option is given; a missing
@@ -210,8 +211,8 @@ executor's scope and the rest of the classpath becomes library code, like the JD
   constructors get callback effects even with value arguments. The JDK is unchanged.
 - **Metadata:** `scope` (`include`, `exclude`, `application`, `library`, `pulledInCount`, the first
   50 `pulledIn` with the reason, `asyncLibraryClasses`) and `libraryAsyncEntries`.
-- **Tests:** `ApplicationScopeSpec`; SWAT's `swat-benchmarks/sa-soundness/scope-*` exercise it
-  end to end once SWAT passes the options (today they run with the whole classpath expanded).
+- **Tests:** `ApplicationScopeSpec` (its prefix table is SWAT's `InstrumentationScopeSpec`'s);
+  SWAT's `swat-benchmarks/sa-soundness/scope-*` exercise it end to end.
 - **Not handled:** nested jars (Spring Boot `BOOT-INF/lib`); classes only loaded by name from
   non-class resources (the JDK assumption, now also for third-party code).
 
