@@ -86,7 +86,11 @@ import sootup.java.core.views.JavaView;
  * Security providers, AWT and Swing), setting system properties, and any call into a class that
  * is not JDK and not application code (missing from the view, or classpath library code under
  * the instrumentation scope): third-party libraries instantiate classes by name; and an
- * application class with a supertype missing from the view (code we cannot see).
+ * application class with a supertype missing from the view (code we cannot see). A call is
+ * checked by the library code it may run, not only by the owner it names
+ * ({@link #libraryCodeOwners}): {@code Res.getBundle(n)} with {@code Res extends
+ * ListResourceBundle} runs {@code ResourceBundle.getBundle}, and every subclass of an open class
+ * is open.
  *
  * <p>Assumed, as everywhere in the extractor: the JVM is started without arguments that name an
  * application class (system properties such as {@code java.util.logging.config.class},
@@ -365,16 +369,20 @@ final class InstantiatedTypes {
             }
             return;
         }
-        String reason = openingCall(owner, name);
-        if (reason == null && InterProceduralCFGExtractor.isReflectiveCall(invoke)) {
-            reason = "reflective call";
-        }
-        if (reason == null) {
-            Optional<JavaSootClass> declared = view.getClass(sig.getDeclClassType());
-            if (declared.isEmpty()) {
-                reason = "call into a class missing from the classpath";
-            } else if (isClasspathLibrary(sig.getDeclClassType())) {
-                reason = "call into classpath library code";
+        String reason = InterProceduralCFGExtractor.isReflectiveCall(invoke) ? "reflective call" : null;
+        // The code that runs need not be the named owner's: Res.getBundle (Res extends
+        // ListResourceBundle) runs ResourceBundle.getBundle
+        for (ClassType t : reason == null ? libraryCodeOwners(sig) : List.<ClassType>of()) {
+            String inherited = t.equals(sig.getDeclClassType()) ? "" : " (inherited from " + t + ")";
+            String why = openingCall(t.getFullyQualifiedName(), name);
+            if (why == null && view.getClass(t).isEmpty()) {
+                why = "call into a class missing from the classpath";
+            } else if (why == null && isClasspathLibrary(t)) {
+                why = "call into classpath library code";
+            }
+            if (why != null) {
+                reason = why + inherited;
+                break;
             }
         }
         if (reason != null) {
@@ -390,6 +398,59 @@ final class InstantiatedTypes {
         } else {
             virtualCall(sig.getSubSignature().toString());
         }
+    }
+
+    /**
+     * The classes whose code a call to {@code sig} may run, each to be checked against the open
+     * lists, the named owner first. The superclass chain from the owner: an application class
+     * declaring the method ends it (the code that runs is application code, analysed itself;
+     * overrides are application code too); from the first library (or missing) class on, every
+     * class to {@code Object} (the method that runs, and a subclass of an open class is open: its
+     * methods may use the inherited ones). If no class on the chain declares the method, the
+     * library interfaces of the owner that do (a default method may run). Not every interface: the
+     * JDK's classes implement interfaces of open packages ({@code Class} a
+     * {@code java.lang.invoke.TypeDescriptor}).
+     */
+    private List<ClassType> libraryCodeOwners(MethodSignature sig) {
+        ClassType named = sig.getDeclClassType();
+        String sub = sig.getSubSignature().toString();
+        Set<ClassType> result = new LinkedHashSet<>(List.of(named));
+        boolean library = false;
+        boolean declared = false;
+        Set<ClassType> seen = new HashSet<>();
+        for (ClassType t = named; t != null && seen.add(t); ) {
+            Optional<JavaSootClass> c = view.getClass(t);
+            library |= c.isEmpty() || isLibrary(t);
+            if (library) {
+                result.add(t);
+            }
+            if (c.isEmpty()) {
+                return new ArrayList<>(result);
+            }
+            if (declares(c.get(), sub)) {
+                if (!library) {
+                    return List.of(named);
+                }
+                declared = true;
+            }
+            t = c.get().getSuperclass().orElse(null);
+        }
+        if (!declared) {
+            for (ClassType t : supertypes(named).toList()) {
+                if (isLibrary(t) && view.getClass(t).map(c -> c.isInterface() && declares(c, sub)).orElse(false)) {
+                    result.add(t);
+                }
+            }
+        }
+        return new ArrayList<>(result);
+    }
+
+    private static boolean declares(JavaSootClass c, String subSignature) {
+        return c.getMethods().stream().anyMatch(m -> m.getSubSignature().toString().equals(subSignature));
+    }
+
+    private boolean isLibrary(ClassType t) {
+        return !clinit.isApplicationClass(t) || isClasspathLibrary(t);
     }
 
     /** Why a call to {@code owner.name} opens the analysis, or null. */

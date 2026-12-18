@@ -151,6 +151,11 @@ metadata `callbacksDroppedByRta` (for SWAT: a callback into one at run time refu
   handlers, script, JNDI, RMI, JMX, ResourceBundle, DriverManager, Security, AWT/Swing),
   `System.setProperty/getProperties`, a call into a class not in the view or classpath library
   code (ApplicationScope; SWAT's modelled helpers excepted), a class with a missing supertype.
+  A call is checked by the code it may run, not only the class it names (`libraryCodeOwners`):
+  the superclass chain from the first library class on (`Res.getBundle` with `Res extends
+  ListResourceBundle` runs `ResourceBundle.getBundle`; a subclass of an open class is open), and
+  library interfaces declaring the method if no class does. Not every interface: `Class`
+  implements `java.lang.invoke.TypeDescriptor`.
 - **Assumed:** the JVM's arguments name no application class (no `-D...class=`, no agent of the
   program's own). Not used for relevance (`DataflowFacts` still takes every candidate).
 - **Tests:** `CallbackRtaSpec`; SWAT's `swat-benchmarks/sa-soundness/callback-*`.

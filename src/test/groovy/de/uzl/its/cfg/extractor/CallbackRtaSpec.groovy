@@ -83,6 +83,15 @@ ${body}
             'System.setProperty'            : program('', 'System.setProperty("a", "b");'),
             'java.util.logging'             : program('', 'java.util.logging.Logger.getLogger("x");'),
             'Class.getSuperclass'           : program('', 'String.valueOf(Main.class.getSuperclass());'),
+            // The code that runs is not the named owner's: Res.getBundle runs ResourceBundle.getBundle
+            'a static of an open class called through an application subclass': program(
+                    'static class Res extends ListResourceBundle { protected Object[][] getContents() { return new Object[0][]; } }',
+                    'Res.getBundle("Main$" + v);'),
+            'a method of an open class called through an application subclass': program(
+                    'static class B extends java.beans.Beans { }',
+                    'B.instantiate(null, "x" + v);'),
+            'a JDK subclass of an open class': program('',
+                    'new PropertyResourceBundle(new java.io.StringReader("a=b")).getString("a");'),
     ]
 
     @Shared
