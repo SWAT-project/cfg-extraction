@@ -490,6 +490,13 @@ changes the graph (sweep identical).
   a walk (`Step`) and each walk by its starts, `ClinitTargets.possibleCallees` its result per
   signature; the callback candidates are computed once. The walks only depend on the view, so
   this changes no fact (sweep: identical graphs), but a new input to a walk must be part of the key.
+- **Large location sets are written once** (`LocationSets`, `dataflowFacts` version 2): the sets
+  `DataflowFacts.sharedSets()` names (callbacks, transitive walks, static initializers; field
+  locations resolved as on the nodes) go to `metadata.locationSets`, and a dataflow list refers to
+  one as `@<name>` where its expansion (first occurrence kept) stays exactly the list of version 1.
+  `-ea` checks every list; `-Dcfg.locationSets=off` writes version 1. A new kind of large set added to many lists belongs in `sharedSets()`;
+  a reader of the graph must expand the references (SWAT's `SAGraph.expand_locations`,
+  `scripts/regression_sweep.py` `expand_location_sets`) or handle them (SWAT's `Relevance`).
 - The JDK is in the view only so types resolve. Only application classes are expanded, which
   mirrors SWAT's instrumentation scope (`instrumentation.excludePackages` in
   `../SWAT/targets/sv-comp/sv-comp.cfg`).

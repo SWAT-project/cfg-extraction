@@ -200,7 +200,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         // bounded by the number of reachable methods, recursion included.
         extractMethodRecursively(method, combinedCFG, 0);
         addExceptionalReturnEdges(combinedCFG);
-        FieldLocations.resolve(combinedCFG, view);
+        java.util.function.UnaryOperator<String> fieldLocations = FieldLocations.resolve(combinedCFG, view);
 
         // Library code may call back into the application; if a callback can reach an assert, so
         // may any library call (see CallbackTargets).
@@ -295,8 +295,21 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         combinedCFG.addMetadata("methodCount", this.processedMethods.size());
         combinedCFG.addMetadata("callsResolvedThroughSupertype", callsResolvedThroughSupertype);
         // Nodes carry data-flow facts (DataflowFacts) for SWAT's relevance analysis; the version
-        // changes whenever their meaning does.
-        combinedCFG.addMetadata("dataflowFacts", 1);
+        // changes whenever their meaning does. Version 2: lists may refer to the sets in
+        // locationSets (LocationSets); expanded, they are those of version 1.
+        // -Dcfg.locationSets=off writes version 1 (for a reader that does not know the sets).
+        if ("off".equals(System.getProperty("cfg.locationSets"))) {
+            combinedCFG.addMetadata("dataflowFacts", 1);
+        } else {
+            long sharing = System.nanoTime();
+            Map<String, List<String>> locationSets = LocationSets.share(combinedCFG, dataflowFacts.sharedSets(), fieldLocations);
+            logger.info("Location sets: {} shared ({} locations) in {} ms", locationSets.size(),
+                    locationSets.values().stream().mapToInt(List::size).sum(), (System.nanoTime() - sharing) / 1_000_000);
+            if (!locationSets.isEmpty()) {
+                combinedCFG.addMetadata("locationSets", locationSets);
+            }
+            combinedCFG.addMetadata("dataflowFacts", 2);
+        }
         // Derived rather than written during the walk: a default assigned here would overwrite
         // whatever the walk found, and one assigned before the walk would have to be kept in
         // step with every place that marks a node.

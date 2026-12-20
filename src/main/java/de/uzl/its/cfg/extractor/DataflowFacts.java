@@ -636,6 +636,26 @@ final class DataflowFacts {
         return effects;
     }
 
+    /**
+     * The sets this computed once and may have added to many statements' facts: the writes and
+     * reads of callbacks, of transitive walks (unresolved calls, static initializers) and of static
+     * initializers. A graph writes them once (LocationSets).
+     */
+    List<Set<String>> sharedSets() {
+        List<Effects> all = new ArrayList<>();
+        if (callbackEffects != null) {
+            all.add(callbackEffects);
+        }
+        all.addAll(transitiveEffectsByStarts.values());
+        all.addAll(clinitEffects.values());
+        List<Set<String>> sets = new ArrayList<>();
+        for (Effects e : all) {
+            sets.add(e.writes);
+            sets.add(e.reads);
+        }
+        return sets;
+    }
+
     /** What the library may run through callbacks into the application (see CallbackTargets). */
     private Effects callbackEffects() {
         if (callbackEffects == null) {

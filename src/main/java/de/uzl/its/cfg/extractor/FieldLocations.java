@@ -56,12 +56,15 @@ final class FieldLocations {
         return "f:" + owner.getFullyQualifiedName() + "." + name + ":" + type;
     }
 
-    /** Rewrites the field references in the facts of {@code graph} to the fields' locations. */
-    static void resolve(ControlFlowGraph graph, JavaView view) {
-        new FieldLocations(view).rewrite(graph);
+    /**
+     * Rewrites the field references in the facts of {@code graph} to the fields' locations, and
+     * returns the rewriting (a location it does not know stays as it is).
+     */
+    static java.util.function.UnaryOperator<String> resolve(ControlFlowGraph graph, JavaView view) {
+        return new FieldLocations(view).rewrite(graph);
     }
 
-    private void rewrite(ControlFlowGraph graph) {
+    private java.util.function.UnaryOperator<String> rewrite(ControlFlowGraph graph) {
         Set<String> references = new LinkedHashSet<>();
         for (CFGNode node : graph.getNodes()) {
             forEachLocation(node, location -> {
@@ -104,9 +107,11 @@ final class FieldLocations {
                     : library.contains(key) ? DataflowFacts.LIB : "f:" + key);
         }
 
+        java.util.function.UnaryOperator<String> rewriting = l -> location.getOrDefault(l, l);
         for (CFGNode node : graph.getNodes()) {
-            forEachLocation(node, l -> location.getOrDefault(l, l));
+            forEachLocation(node, rewriting);
         }
+        return rewriting;
     }
 
     /**
@@ -197,7 +202,8 @@ final class FieldLocations {
         return value;
     }
 
-    private static List<String> map(List<String> locations, java.util.function.UnaryOperator<String> f) {
+    /** The locations rewritten by {@code f}, without repeats (the first occurrence kept). */
+    static List<String> map(List<String> locations, java.util.function.UnaryOperator<String> f) {
         return List.copyOf(new LinkedHashSet<>(locations.stream().map(f).toList()));
     }
 

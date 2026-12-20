@@ -36,13 +36,14 @@ public class CFGJsonSerializer {
     public void serialize(ControlFlowGraph cfg, Path outputPath) throws IOException {
         logger.info("Serializing CFG to: {}", outputPath);
 
-        String json = gson.toJson(cfg);
-
-        try (FileWriter writer = new FileWriter(outputPath.toFile())) {
-            writer.write(json);
+        long start = System.nanoTime();
+        // Streamed: a graph of hundreds of megabytes need not be held as one string first
+        try (java.io.Writer writer = new java.io.BufferedWriter(new FileWriter(outputPath.toFile()), 1 << 16)) {
+            gson.toJson(cfg, writer);
         }
 
-        logger.info("Successfully serialized CFG to JSON");
+        logger.info("Successfully serialized CFG to JSON ({} bytes in {} ms)", outputPath.toFile().length(),
+                (System.nanoTime() - start) / 1_000_000);
     }
 
     /**

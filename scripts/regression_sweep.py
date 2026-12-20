@@ -267,6 +267,41 @@ def canonical(value):
     return value
 
 
+def expand_location_sets(graph):
+    """A graph of dataflowFacts version 2 as version 1: each dataflow list with its references
+    `@<name>` to metadata locationSets expanded (LocationSets.expand), the sets dropped and the
+    version set to 1. Expansion must give exactly the lists of version 1. Other values are returned
+    as they are."""
+    if not isinstance(graph, dict) or not isinstance(graph.get('metadata'), dict) \
+            or graph['metadata'].get('dataflowFacts') != 2:
+        return graph
+    meta = dict(graph['metadata'])
+    sets = meta.pop('locationSets', None) or {}
+    meta['dataflowFacts'] = 1
+    memo = {}
+
+    def expand(tokens, depth=0):
+        if depth > len(sets):
+            raise ValueError('location sets refer to each other in a cycle')
+        out = {}
+        for t in tokens:
+            if t.startswith('@'):
+                name = t[1:]
+                if name not in memo:
+                    memo[name] = expand(sets[name], depth + 1)
+                out.update(dict.fromkeys(memo[name]))
+            else:
+                out.setdefault(t, None)
+        return list(out)
+
+    nodes = []
+    for n in graph['nodes']:
+        if 'dataflow' in n:
+            n = dict(n, dataflow=[[expand(w), expand(r)] for w, r in n['dataflow']])
+        nodes.append(n)
+    return dict(graph, nodes=nodes, metadata=meta)
+
+
 METHOD_ID = re.compile(r'(?<![A-Za-z0-9_$])m(\d+)_(?=node|guard|uncaught)')
 
 
@@ -322,7 +357,8 @@ def first_difference(a, b, path='$'):
 def compare_graphs(base_dir, new_dir):
     """Compares every graph, metadata and loop facts file under two sweep output directories
     (--work/out/<label>) up to key and list order and the numbering of methods in node ids
-    (rename_methods). Exit status 1 on any difference."""
+    (rename_methods), graphs with location sets expanded (expand_location_sets). Exit status 1 on
+    any difference."""
     base_dir, new_dir = Path(base_dir), Path(new_dir)
     names = ('*_interprocedural.json', '*_metadata.json', 'loop_facts.json')
     files = sorted({p.relative_to(base_dir) for n in names for p in base_dir.rglob(n)}
@@ -334,8 +370,8 @@ def compare_graphs(base_dir, new_dir):
             missing += 1
             print(f'MISSING {rel}: only in {"new" if b.exists() else "base"}')
             continue
-        ca = canonical(rename_methods(json.loads(a.read_text())))
-        cb = canonical(rename_methods(json.loads(b.read_text())))
+        ca = canonical(rename_methods(expand_location_sets(json.loads(a.read_text()))))
+        cb = canonical(rename_methods(expand_location_sets(json.loads(b.read_text()))))
         if ca == cb:
             same += 1
         else:
