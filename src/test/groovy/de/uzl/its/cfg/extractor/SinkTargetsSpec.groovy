@@ -42,6 +42,20 @@ ${body}
     static final String UNLISTED = program('static class Db { void query(String q) { } }\n  static class LoggingDb extends Db { }',
             'if (v == 3) { new LoggingDb().query(s); }')
     static final String TASK_LIST = 'Main$Db.query(Ljava/lang/String;)V sql 0\n'
+    /** The program's own asserts (main, a static initializer, a callback): targets of valid-assert, not sink points. */
+    static final String ASSERTS = program('static class Init { static { if (System.nanoTime() == 1) throw new AssertionError(); } static void go() { } }\n'
+            + '  static class Item { public String toString() { if (System.nanoTime() == 1) throw new AssertionError(); return "i"; } }',
+            'if (v == 3) { throw new AssertionError(); } if (v == 4) { Init.go(); } String.valueOf(new Item()); new File("/srv/" + s);')
+    /** SWAT's sink oracle, as class preparation adds it (its check before the sink call). */
+    static final String ORACLE = '''
+package de.uzl.its.sinkcheck;
+public class SinkChecks {
+  public static void path(String s, String canary, String id) {
+    if (s.contains("..")) { throw new AssertionError("SWAT sink violation: " + id); }
+  }
+}
+'''
+    static final String CHECKED = program('', 'if (v == 3) { de.uzl.its.sinkcheck.SinkChecks.path("/srv/" + s, "PWN", "x"); new File("/srv/" + s); }')
 
     @Shared
     Path work
@@ -49,7 +63,7 @@ ${body}
     @Shared
     Map<String, Map> graphs = [:]
 
-    Map extract(String name, String source, List<String> options = []) {
+    Map extract(String name, String source, List<String> options = [], Map<String, String> extra = [:]) {
         Path src = work.resolve(name).resolve('src'), out = work.resolve(name).resolve('classes')
         Files.createDirectories(src)
         Files.createDirectories(out)
@@ -57,6 +71,10 @@ ${body}
         Files.writeString(src.resolve('ObjectFactory.java'), ExceptionFreedomCheckSpec.FACTORY)
         Files.writeString(src.resolve('Main.java'), source)
         List<String> files = [src.resolve('Verifier.java'), src.resolve('ObjectFactory.java'), src.resolve('Main.java')]*.toString()
+        extra.each { file, text ->
+            Files.writeString(src.resolve(file), text)
+            files << src.resolve(file).toString()
+        }
         assert ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 (['--release', '11', '-g', '-nowarn', '-d', out.toString()] + files) as String[]) == 0
         Path dir = work.resolve(name).resolve('out')
@@ -76,6 +94,8 @@ ${body}
         graphs.callbackOff = extract('callback-off', CALLBACK)
         graphs.methodRef = extract('method-ref', METHOD_REF, ['--sinks', 'default'])
         graphs.unlisted = extract('unlisted', UNLISTED, ['--sinks', taskList.toString()])
+        graphs.asserts = extract('asserts', ASSERTS, ['--sinks', 'default'])
+        graphs.checked = extract('checked', CHECKED, ['--sinks', 'default'], ['SinkChecks.java': ORACLE])
         graphs.listed = extract('listed', UNLISTED.replace('new LoggingDb().query(s)', 'new Db().query(s)'),
                 ['--sinks', taskList.toString()])
     }
@@ -145,5 +165,44 @@ ${body}
         graphs.unlisted.metadata.unlistedSinkOverrides[0].endsWith('Main$LoggingDb.query(Ljava/lang/String;)V -> Main$Db.query(Ljava/lang/String;)V')
         graphs.listed.metadata.sinkPointIds.size() == 1
         graphs.listed.metadata.unlistedSinkOverrides == []
+    }
+    def "sink points: a static initializer and a callback that reach a sink"() {
+        given:
+        List<Map> triggers = nodes(graphs.clinit) { it.statement.contains('Main$Init: void go()') }
+        List<Map> valueOf = nodes(graphs.callback) { it.statement.contains('java.lang.String valueOf(java.lang.Object)') }
+
+        expect:
+        graphs.clinit.metadata.sinkPointIds.contains(triggers[0].id)
+        graphs.callback.metadata.callbacksReachingSink.any { it.contains('Main$Item: java.lang.String toString()') }
+        valueOf.size() == 1
+        graphs.callback.metadata.sinkPointIds.contains(valueOf[0].id)
+    }
+
+    def "the program's own asserts are assertion points, not sink points"() {
+        given:
+        List<Map> file = nodes(graphs.asserts) { it.statement.contains('java.io.File: void <init>(java.lang.String)') }
+        List<Map> trigger = nodes(graphs.asserts) { it.statement.contains('Main$Init: void go()') }
+        List<Map> valueOf = nodes(graphs.asserts) { it.statement.contains('java.lang.String valueOf(java.lang.Object)') }
+        // main's own (Item.toString runs as a callback only, the graph does not expand it)
+        List<Map> errors = nodes(graphs.asserts) { it.statement.contains('new java.lang.AssertionError') }
+
+        expect:
+        file.size() == 1 && trigger.size() == 1 && valueOf.size() == 1 && errors.size() == 1
+        graphs.asserts.metadata.sinkPointIds == [file[0].id]
+        graphs.asserts.metadata.assertionPointIds.containsAll([file[0].id, trigger[0].id, valueOf[0].id] + errors*.id)
+        graphs.asserts.metadata.callbacksReachingAssert.any { it.contains('Main$Item: java.lang.String toString()') }
+        graphs.asserts.metadata.callbacksReachingSink == null
+    }
+
+    def "the sink oracle's AssertionError is a sink point"() {
+        given:
+        List<Map> error = nodes(graphs.checked) { it.statement.contains('new java.lang.AssertionError') }
+        List<Map> file = nodes(graphs.checked) { it.statement.contains('java.io.File: void <init>(java.lang.String)') }
+
+        expect:
+        error.size() == 1
+        error[0].metadata.contains('de.uzl.its.sinkcheck.SinkChecks')
+        file.size() == 1
+        graphs.checked.metadata.sinkPointIds as Set == [error[0].id, file[0].id] as Set
     }
 }

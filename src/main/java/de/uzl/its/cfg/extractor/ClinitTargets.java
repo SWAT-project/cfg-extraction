@@ -33,7 +33,7 @@ import sootup.java.core.views.JavaView;
  * <p>A {@code <clinit>} is never called explicitly: the JVM runs it when a class is first used.
  * So it is not in the graph, and an assert inside it would be unreachable, and every path to the
  * statement that triggers it pruned (with {@code --sinks}, a sink call counts as an assertion point
- * here too, see SinkCalls). SWAT masks the initializer's own branches in its walk, so
+ * here too, see SinkCalls; {@link #forSinks} answers for the sink targets alone). SWAT masks the initializer's own branches in its walk, so
  * the graph need not describe them; it only has to keep the paths to a trigger interesting. That
  * is what {@link #triggersTarget} answers: a statement that may initialize a class whose
  * initializer (or one of its supertypes') may reach an assert is itself an assertion point.
@@ -58,16 +58,40 @@ final class ClinitTargets {
      * {@code @Target}): sink calls with {@code --sinks} (SinkCalls); none by default.
      */
     private final java.util.function.Predicate<Stmt> isTarget;
+    /**
+     * The classes in which an AssertionError allocation is a target point: every class (asserts,
+     * valid-assert), or only SWAT's sink oracle ({@link #forSinks}). A user {@code @Target} counts
+     * only in the first case.
+     */
+    private final java.util.function.Predicate<ClassType> assertsIn;
+    private final boolean userTargets;
 
     ClinitTargets(JavaView view, ClassType entryClass) {
         this(view, entryClass, stmt -> false);
     }
 
     ClinitTargets(JavaView view, ClassType entryClass, java.util.function.Predicate<Stmt> isTarget) {
+        this(view, entryClass, isTarget, type -> true, true);
+    }
+
+    private ClinitTargets(JavaView view, ClassType entryClass, java.util.function.Predicate<Stmt> isTarget,
+            java.util.function.Predicate<ClassType> assertsIn, boolean userTargets) {
         this.view = view;
         this.hierarchy = view.getTypeHierarchy();
         this.entryClass = entryClass;
         this.isTarget = isTarget;
+        this.assertsIn = assertsIn;
+        this.userTargets = userTargets;
+    }
+
+    /**
+     * The same analysis for the sink targets alone ({@code sinkPointIds}, SWAT's no-injection
+     * property): a sink call, or an AssertionError allocation in SWAT's sink oracle (the check
+     * before a sink call, in prepared classes); the program's own asserts are not targets there.
+     */
+    static ClinitTargets forSinks(JavaView view, ClassType entryClass, java.util.function.Predicate<Stmt> isSinkStmt) {
+        return new ClinitTargets(view, entryClass, isSinkStmt,
+                type -> SinkCalls.jvmName(type).equals(de.uzl.its.cfg.sinks.SinkList.ORACLE_CLASS), false);
     }
 
     /** Whether {@code stmt} may run a static initializer that can reach an assertion point. */
@@ -167,7 +191,7 @@ final class ClinitTargets {
         seen.add(start.getSignature());
         while (!work.isEmpty()) {
             SootMethod method = work.poll();
-            if (isUserTarget(method)) {
+            if (userTargets && isUserTarget(method)) {
                 return true; // a hand-written @Target (user facts): its entry is an assertion point
             }
             if (initializesItsClass(method) && !method.getDeclaringClassType().equals(self)
@@ -178,7 +202,7 @@ final class ClinitTargets {
                 continue;
             }
             for (Stmt stmt : method.getBody().getControlFlowGraph().getStmts()) {
-                if (isAssertionAllocation(stmt) || isTarget.test(stmt)) {
+                if ((isAssertionAllocation(stmt) && assertsIn.test(method.getDeclaringClassType())) || isTarget.test(stmt)) {
                     return true;
                 }
                 for (ClassType touched : triggeredClasses(stmt)) {

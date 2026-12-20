@@ -436,11 +436,18 @@ changes the graph (sweep identical).
   `Prepare` adds it as an extra classpath entry; `ApplicationScope` carve-out
   `de/uzl/its/sinkcheck/`), so its `new AssertionError` is an ordinary assertion point; the raw
   call is marked as well (harmless), which keeps jars and the unprepared fallback sound.
+- **`sinkPointIds` are the sinks' targets alone** (SWAT's `no-injection.prp`, whose violations are
+  the checks' only): the sink calls and sink method references, the AssertionError allocations in
+  the oracle class (`SinkList.ORACLE_CLASS`, prepared classes), incomplete nodes, the triggers of
+  static initializers and, if a callback may reach a sink (`callbacksReachingSink`) or a sink
+  method reference exists, every library call that may call back. The clinit and callback closure
+  is `ClinitTargets.forSinks`: sink calls and the oracle's AssertionErrors only, no `@Target`, not
+  the program's own asserts. Its predicate is narrower than the assert one, so the callbacks RTA
+  drops for it are among `callbacksDroppedByRta`. `assertionPointIds` stays the union.
 - **Metadata** (only with `--sinks`): `sinks` (`source`, `digest`, `count`), `sinkPointIds`,
-  `unlistedSinkOverrides`, `sinkMethodRefs`.
-- **Not done:** a property of its own (`no-injection`, target list `sinkPointIds` with its own
-  clinit/callback closure); sinks called from library code are out of scope by definition;
-  reflective calls of sinks are incomplete calls as before.
+  `unlistedSinkOverrides`, `sinkMethodRefs`, `callbacksReachingSink`.
+- **Not done:** sinks called from library code are out of scope by definition; reflective calls
+  of sinks are incomplete calls as before.
 - **Tests:** `sinks/SinkListSpec`, `extractor/SinkTargetsSpec`; end to end SWAT's swat-benchmarks
   `sinks`.
 

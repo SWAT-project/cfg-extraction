@@ -75,8 +75,15 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     /** The sinks ({@code --sinks}, see SinkCalls), or null. */
     private de.uzl.its.cfg.sinks.SinkList sinkList = null;
     private SinkCalls sinkCalls = null;
-    /** The sink calls in the graph (target points, see SinkCalls). */
-    private final List<String> sinkPointIds = new ArrayList<>();
+    /**
+     * The target points of the sinks alone (SWAT's no-injection property): the sink calls (see
+     * SinkCalls), the oracle's AssertionError allocations (prepared classes), the triggers of static
+     * initializers and, if a callback may reach a sink, every library call that may call back
+     * (sinkClinitTargets), and incomplete nodes. assertionPointIds has them all too.
+     */
+    private final Set<String> sinkPointIds = new LinkedHashSet<>();
+    /** ClinitTargets for the sink targets alone (ClinitTargets.forSinks), with --sinks. */
+    private ClinitTargets sinkClinitTargets;
 
     /** Sink calls become target points (see SinkCalls); null for none (the default). */
     public void setSinks(de.uzl.its.cfg.sinks.SinkList sinks) {
@@ -181,6 +188,8 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         sinkCalls = sinkList == null ? null : new SinkCalls(sinkList, view);
         clinitTargets = sinkCalls == null ? new ClinitTargets(view, method.getDeclaringClassType())
                 : new ClinitTargets(view, method.getDeclaringClassType(), sinkCalls::isSinkStmt);
+        sinkClinitTargets = sinkCalls == null ? null
+                : ClinitTargets.forSinks(view, method.getDeclaringClassType(), sinkCalls::isSinkStmt);
         dataflowFacts = new DataflowFacts(view, clinitTargets, method.getDeclaringClassType());
         pseudo = PseudoExceptions.forProgram(view);
         intraExtractor.setPseudoExceptions(pseudo);
@@ -236,6 +245,19 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 this.assertionPointIds.addAll(libraryCallSiteIds);
                 combinedCFG.addMetadata("callbacksReachingAssert",
                         reaching.stream().map(m -> m.getSignature().toString()).toList());
+            }
+            if (sinkClinitTargets != null) {
+                // The same for the sink targets alone. Their predicate is narrower than the one
+                // above, so the callbacks RTA drops here are among those it dropped there
+                // (callbacksDroppedByRta), which SWAT checks at run time.
+                List<SootMethod> reachingSink = CallbackTargets.reachingTarget(candidates, sinkClinitTargets, rta).reaching();
+                if (!reachingSink.isEmpty()) {
+                    logger.info("Callbacks that may reach a sink: {}; marking {} library call(s) as sink points",
+                            reachingSink.stream().map(m -> m.getSignature().toString()).toList(), libraryCallSiteIds.size());
+                    sinkPointIds.addAll(libraryCallSiteIds);
+                    combinedCFG.addMetadata("callbacksReachingSink",
+                            reachingSink.stream().map(m -> m.getSignature().toString()).toList());
+                }
             }
         }
         if (sinkCalls != null) {
@@ -434,6 +456,10 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         if (methodAssertionPointIds != null) {
             var newIds = methodAssertionPointIds.stream().map(oldToNewId::get).collect(Collectors.toList());
             this.assertionPointIds.addAll(newIds);
+            if (sinkCalls != null && SinkCalls.jvmName(method.getDeclaringClassType()).equals(de.uzl.its.cfg.sinks.SinkList.ORACLE_CLASS)) {
+                // The oracle's AssertionError (prepared classes): where a sink check fails
+                sinkPointIds.addAll(newIds);
+            }
         }
 
         // Hand-written facts (user facts): targets, irrelevant code, summaries
@@ -450,6 +476,9 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 String nodeId = oldToNewId.get(nodeIdsByStmt.get(stmt));
                 logger.info("'{}' in {} may run a static initializer that reaches an assert", stmt, methodSig);
                 this.assertionPointIds.add(nodeId);
+            }
+            if (sinkClinitTargets != null && sinkClinitTargets.triggersTarget(stmt)) {
+                sinkPointIds.add(oldToNewId.get(nodeIdsByStmt.get(stmt)));
             }
             // The initializer of a classpath library class (instrumentation scope) is library code
             // that may call back, like a library call
@@ -705,7 +734,6 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         sinks.put("digest", sinkList.digest());
         sinks.put("count", sinkList.sinks().size());
         combinedCFG.addMetadata("sinks", sinks);
-        combinedCFG.addMetadata("sinkPointIds", sinkPointIds);
         combinedCFG.addMetadata("unlistedSinkOverrides", scan.unlistedOverrides());
         if (!scan.unlistedOverrides().isEmpty()) {
             logger.info("Calls that may run a sink under an unlisted owner (not checked): {}", scan.unlistedOverrides());
@@ -713,15 +741,17 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         if (!scan.methodRefs().isEmpty()) {
             combinedCFG.addMetadata("sinkMethodRefs", scan.methodRefs());
             if (callbackTargets) {
-                logger.info("Method references to sinks {}: marking {} library call(s) as assertion points",
+                logger.info("Method references to sinks {}: marking {} library call(s) as assertion and sink points",
                         scan.methodRefs(), libraryCallSiteIds.size());
                 for (String id : libraryCallSiteIds) {
                     if (!assertionPointIds.contains(id)) {
                         assertionPointIds.add(id);
                     }
                 }
+                sinkPointIds.addAll(libraryCallSiteIds);
             }
         }
+        combinedCFG.addMetadata("sinkPointIds", new ArrayList<>(sinkPointIds));
         logger.info("Sinks: {}; {} sink call(s) in the graph", sinkList.describe(), sinkPointIds.size());
     }
 
@@ -856,6 +886,9 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         assert node.isPresent() : "Cannot mark unknown node as incomplete: " + nodeId;
         node.ifPresent(cfgNode -> cfgNode.setIncomplete(true));
         this.assertionPointIds.add(nodeId);
+        if (sinkCalls != null) {
+            sinkPointIds.add(nodeId);
+        }
     }
 
     /**
