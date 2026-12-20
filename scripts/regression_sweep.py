@@ -270,8 +270,8 @@ def canonical(value):
 def expand_location_sets(graph):
     """A graph of dataflowFacts version 2 as version 1: each dataflow list with its references
     `@<name>` to metadata locationSets expanded (LocationSets.expand), the sets dropped and the
-    version set to 1. Expansion must give exactly the lists of version 1. Other values are returned
-    as they are."""
+    version set to 1. A list is a set: expanded, it must hold exactly the locations of the list of
+    version 1, in any order (canonical() sorts lists). Other values are returned as they are."""
     if not isinstance(graph, dict) or not isinstance(graph.get('metadata'), dict) \
             or graph['metadata'].get('dataflowFacts') != 2:
         return graph

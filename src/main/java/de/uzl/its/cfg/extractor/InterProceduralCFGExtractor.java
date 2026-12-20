@@ -296,7 +296,8 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
         combinedCFG.addMetadata("callsResolvedThroughSupertype", callsResolvedThroughSupertype);
         // Nodes carry data-flow facts (DataflowFacts) for SWAT's relevance analysis; the version
         // changes whenever their meaning does. Version 2: lists may refer to the sets in
-        // locationSets (LocationSets); expanded, they are those of version 1.
+        // locationSets (LocationSets); expanded, they hold the locations of version 1 (as sets:
+        // order means nothing).
         // -Dcfg.locationSets=off writes version 1 (for a reader that does not know the sets).
         if ("off".equals(System.getProperty("cfg.locationSets"))) {
             combinedCFG.addMetadata("dataflowFacts", 1);

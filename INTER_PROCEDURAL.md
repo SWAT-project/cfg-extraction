@@ -277,12 +277,14 @@ Everything over-approximates: a missing write lets SWAT slice a branch that matt
 **Shared location sets** (`metadata.dataflowFacts` 2, `LocationSets`). A library call that may
 call back writes and reads everything the callbacks may touch, tens of thousands of locations on a
 large classpath, at every such call site. Such sets are written once, in `metadata.locationSets`
-(name -> list), and a `dataflow` list may refer to one as `@<name>`. A list stands for its
-expansion: its entries in order, each reference replaced by its set's expansion (a set may refer
-to other sets, never to itself), every location kept at its first occurrence only. Expanded, every
-list is exactly the list of version 1. Sets hold global locations only (possibly `*`); small lists
-and sets (under 16 locations) are written as they are. Vul4J 38/76 with the explorations' scope:
-85 -> 15 MB and 500 -> 18 MB.
+(name -> list), and a `dataflow` list may refer to one as `@<name>`. A list stands for a set of
+locations: its own and those of the sets it refers to (a set may refer to other sets, never to
+itself). Order means nothing, in a list or in a set: no reader uses it. Expanded, every list holds
+exactly the locations of the list of version 1. A list refers to the shared sets it holds whole; the
+sets themselves are factored by what they share (walks that include the callbacks hold most of
+the same locations: their common part becomes a set they all refer to). Sets hold global locations
+only (possibly `*`); small lists and sets (under 16 locations) are written as they are. Vul4J 38/76
+with the explorations' scope: 85 -> 2.2 MB and 500 -> 3.6 MB.
 
 ## Example Output
 

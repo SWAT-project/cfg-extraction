@@ -2,16 +2,16 @@ package de.uzl.its.cfg.extractor;
 
 import de.uzl.its.cfg.model.CFGNode;
 import de.uzl.its.cfg.model.ControlFlowGraph;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
@@ -22,16 +22,17 @@ import java.util.function.UnaryOperator;
  * each such call site repeated them: graphs of hundreds of megabytes. Now a list of locations (a
  * side of a {@code dataflow} pair) may contain references {@code @<name>} to the graph's metadata
  * {@code locationSets}, a map from name to such a list (which may refer to other sets in turn, never
- * to itself). A list stands for its {@linkplain #expand expansion}: its locations in order with each
- * reference replaced by its set's expansion, every location kept at its first occurrence only. Since
- * every list of version 1 had no repeats, this is how DataflowFacts built them (adding sets to a
- * LinkedHashSet), and the expansion of every list is exactly the list of version 1.
+ * to itself). A list stands for a set of locations, its {@linkplain #expand expansion}: its own
+ * locations and those of the sets it refers to. Order means nothing (no reader of the facts uses it,
+ * and version 1's order was only the order DataflowFacts happened to add them in); the expansion of
+ * every list holds exactly the locations of the list of version 1.
  *
  * <p>The candidates are the sets DataflowFacts computed once and added to many lists (the effects
  * of callbacks, of unresolved calls' targets, of static initializers), with field locations
- * resolved as on the nodes (FieldLocations). A list refers to a candidate where its expansion stays
- * the same: the candidate's locations not already in the list before the reference must follow in
- * the candidate's order (see {@link #split}). Small lists and sets stay as they are.
+ * resolved as on the nodes (FieldLocations). A list refers to the candidates it contains (largest
+ * first, each adding at least MIN_SIZE locations). The candidates referred to overlap heavily (the
+ * walks that include the callbacks hold most of the callbacks' locations): their definitions are
+ * factored by intersection (see {@link #factor}). Small lists and sets stay as they are.
  */
 final class LocationSets {
 
@@ -41,36 +42,33 @@ final class LocationSets {
     /** Lists and sets smaller than this stay as they are. */
     static final int MIN_SIZE = 16;
 
-    /** The candidate sets, largest first (ties in a fixed order), and each one's index by location. */
+    /** The candidate sets, distinct as sets, largest first (ties in a fixed order). */
     private final List<List<String>> candidates;
-    private final List<Map<String, Integer>> ranks = new ArrayList<>();
-    /** Names of the candidates referred to, by candidate index, in the order they were first used. */
+    private final List<Set<String>> candidateSets = new ArrayList<>();
+    /** The candidates referred to, by index, in the order they were first used, with their names. */
     private final Map<Integer, String> names = new LinkedHashMap<>();
     private final Map<List<String>, List<String>> encoded = new HashMap<>();
 
     private LocationSets(Collection<? extends Collection<String>> sets) {
-        LinkedHashSet<List<String>> distinct = new LinkedHashSet<>();
+        // Two candidates with the same locations are one set: keep the one first in a fixed order
+        Map<Set<String>, List<String>> distinct = new LinkedHashMap<>();
         for (Collection<String> set : sets) {
             List<String> list = List.copyOf(new LinkedHashSet<>(set));
             if (list.size() >= MIN_SIZE && list.stream().allMatch(LocationSets::shareable)) {
-                distinct.add(list);
+                distinct.merge(new HashSet<>(list), list, (a, b) -> compare(a, b) <= 0 ? a : b);
             }
         }
-        candidates = new ArrayList<>(distinct);
+        candidates = new ArrayList<>(distinct.values());
         candidates.sort(Comparator.<List<String>>comparingInt(List::size).reversed().thenComparing(LocationSets::compare));
         for (List<String> c : candidates) {
-            Map<String, Integer> rank = new HashMap<>(c.size() * 2);
-            for (int i = 0; i < c.size(); i++) {
-                rank.put(c.get(i), i);
-            }
-            ranks.add(rank);
+            candidateSets.add(new HashSet<>(c));
         }
     }
 
     /**
      * Rewrites the dataflow lists of {@code graph} to refer to the sets of {@code sets} (field
-     * references not yet resolved: {@code fields} resolves them as on the nodes) where that keeps
-     * their expansions, and returns the sets referred to, by name, for metadata {@code locationSets}.
+     * references not yet resolved: {@code fields} resolves them as on the nodes) where a list holds
+     * all of a set, and returns the sets referred to, by name, for metadata {@code locationSets}.
      */
     static Map<String, List<String>> share(ControlFlowGraph graph, Collection<? extends Collection<String>> sets,
             UnaryOperator<String> fields) {
@@ -92,25 +90,15 @@ final class LocationSets {
             }
             node.setDataflow(dataflow);
         }
-        // The definitions, which may refer to smaller sets and so name more of them
-        Map<String, List<String>> definitions = new LinkedHashMap<>();
-        Deque<Integer> work = new ArrayDeque<>(shared.names.keySet());
-        while (!work.isEmpty()) {
-            int i = work.poll();
-            int before = shared.names.size();
-            List<String> tokens = shared.encode(shared.candidates.get(i), i + 1);
-            List<Integer> added = new ArrayList<>(shared.names.keySet()).subList(before, shared.names.size());
-            work.addAll(added);
-            definitions.put(shared.names.get(i), tokens);
-        }
-        assert shared.allExpand(graph, definitions);
+        Map<String, List<String>> definitions = shared.factor();
+        assert shared.allExpand(definitions);
         return definitions;
     }
 
     /**
-     * The expansion of {@code tokens}: the locations in order, each reference {@code @<name>}
-     * replaced by the expansion of {@code sets.get(name)}, each location kept at its first
-     * occurrence only.
+     * The expansion of {@code tokens}: its locations and, for each reference {@code @<name>}, the
+     * expansion of {@code sets.get(name)}. A set of locations; listed here in the order they first
+     * occur.
      */
     static List<String> expand(List<String> tokens, Map<String, List<String>> sets) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
@@ -136,101 +124,210 @@ final class LocationSets {
         }
     }
 
+    /**
+     * {@code list} (distinct locations) as tokens with the same expansion: the candidates it holds,
+     * largest first, each one that adds at least MIN_SIZE locations not yet covered; then the
+     * locations no candidate covers, in the list's order, before the references.
+     */
     private List<String> encode(List<String> list) {
         if (list.size() < MIN_SIZE) {
             return list;
         }
         List<String> cached = encoded.get(list);
-        if (cached == null) {
-            cached = List.copyOf(encode(list, 0));
-            encoded.put(list, cached);
+        if (cached != null) {
+            return cached;
         }
-        return cached;
-    }
-
-    /**
-     * {@code list} (distinct locations) as tokens whose expansion is {@code list}, referring to the
-     * candidates from index {@code first} on. Greedy: the candidate that covers the most locations,
-     * then the same for the locations before and after it.
-     */
-    private List<String> encode(List<String> list, int first) {
-        if (list.size() < MIN_SIZE) {
-            return list;
-        }
-        Map<String, Integer> position = null;
-        int best = -1;
-        int bestStart = 0;
-        int bestEnd = 0;
-        for (int i = first; i < candidates.size(); i++) {
+        Set<String> members = null;
+        Set<String> covered = new HashSet<>();
+        List<Integer> chosen = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) {
             List<String> c = candidates.get(i);
-            if (c.size() > list.size() || (bestEnd - bestStart) >= c.size()) {
-                continue; // cannot cover more than the best one so far
-            }
-            if (position == null) {
-                position = new HashMap<>(list.size() * 2);
-                for (int j = 0; j < list.size(); j++) {
-                    position.put(list.get(j), j);
-                }
-            }
-            if (!position.containsKey(c.get(0)) || !position.containsKey(c.get(c.size() - 1))) {
+            if (c.size() > list.size() || c.size() - countIn(c, covered) < MIN_SIZE) {
                 continue;
             }
-            int[] block = split(list, position, i);
-            if (block != null && block[1] - block[0] > bestEnd - bestStart) {
-                best = i;
-                bestStart = block[0];
-                bestEnd = block[1];
+            if (members == null) {
+                members = new HashSet<>(list);
             }
+            if (!members.contains(c.get(0)) || !members.contains(c.get(c.size() - 1))
+                    || !members.containsAll(candidateSets.get(i))) {
+                continue;
+            }
+            chosen.add(i);
+            covered.addAll(c);
         }
-        if (best < 0) {
-            return list;
+        List<String> tokens = list;
+        if (!chosen.isEmpty()) {
+            tokens = new ArrayList<>();
+            for (String l : list) {
+                if (!covered.contains(l)) {
+                    tokens.add(l);
+                }
+            }
+            for (int i : chosen) {
+                tokens.add(REF + names.computeIfAbsent(i, k -> "s" + names.size()));
+            }
+            tokens = List.copyOf(tokens);
         }
-        List<String> tokens = new ArrayList<>(encode(list.subList(0, bestStart), first));
-        tokens.add(REF + names.computeIfAbsent(best, k -> "s" + names.size()));
-        tokens.addAll(encode(list.subList(bestEnd, list.size()), first));
+        encoded.put(list, tokens);
         return tokens;
     }
 
-    /**
-     * Where candidate {@code i} can stand in {@code list}: the block {@code [start, end)} of the
-     * list it replaces, or null. The expansion of {@code list[0:start] @c list[end:]} is the list
-     * iff every location of c is in the list, and those at or after {@code start} fill the block in
-     * c's order (the rest come before it). The block taken is the longest one ending at c's last
-     * location in the list; it must cover at least half of c, and at least MIN_SIZE locations.
-     */
-    private int[] split(List<String> list, Map<String, Integer> position, int i) {
-        List<String> c = candidates.get(i);
-        Map<String, Integer> rank = ranks.get(i);
-        int last = -1;
+    private static int countIn(List<String> c, Set<String> covered) {
+        if (covered.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
         for (String l : c) {
-            Integer p = position.get(l);
-            if (p == null) {
-                return null;
+            if (covered.contains(l)) {
+                n++;
             }
-            last = Math.max(last, p);
         }
-        int start = last;
-        int r = rank.get(list.get(last));
-        while (start > 0) {
-            Integer q = rank.get(list.get(start - 1));
-            if (q == null || q >= r) {
-                break;
-            }
-            r = q;
-            start--;
-        }
-        int covered = last + 1 - start;
-        return covered >= MIN_SIZE && 2 * covered >= c.size() ? new int[] {start, last + 1} : null;
+        return n;
     }
 
-    private boolean allExpand(ControlFlowGraph graph, Map<String, List<String>> definitions) {
+    /** A set while factoring: its locations as bits (by location index) and in a fixed order. */
+    private static final class Cluster {
+        final long[] bits;
+        final int size;
+        final List<String> order;
+        String name;
+        Cluster parent;
+
+        Cluster(long[] bits, List<String> order) {
+            this.bits = bits;
+            this.order = order;
+            int n = 0;
+            for (long b : bits) {
+                n += Long.bitCount(b);
+            }
+            this.size = n;
+        }
+
+        boolean contains(int index) {
+            return index / 64 < bits.length && (bits[index / 64] & (1L << (index % 64))) != 0;
+        }
+    }
+
+    /**
+     * The definitions of the sets referred to. They overlap heavily, so they are factored: of the
+     * sets without a parent yet (at first, those referred to), the two that share the most
+     * locations (at least MIN_SIZE) get their intersection as parent, a set of its own, or one of
+     * the two if it holds the other. Until no two share enough. A set is then defined as a
+     * reference to its parent plus the locations the parent lacks.
+     */
+    private Map<String, List<String>> factor() {
+        Map<String, Integer> index = new HashMap<>();
+        List<String> universe = new ArrayList<>();
+        for (int i : names.keySet()) {
+            for (String l : candidates.get(i)) {
+                if (index.putIfAbsent(l, universe.size()) == null) {
+                    universe.add(l);
+                }
+            }
+        }
+        List<Cluster> all = new ArrayList<>();
+        for (Map.Entry<Integer, String> e : names.entrySet()) {
+            List<String> c = candidates.get(e.getKey());
+            long[] bits = new long[(universe.size() + 63) / 64];
+            for (String l : c) {
+                int k = index.get(l);
+                bits[k / 64] |= 1L << (k % 64);
+            }
+            Cluster cluster = new Cluster(bits, c);
+            cluster.name = e.getValue();
+            all.add(cluster);
+        }
+        List<Cluster> pool = new ArrayList<>(all);
+        Map<Cluster, Map<Cluster, Integer>> shared = new HashMap<>();
+        for (int a = 0; a < pool.size(); a++) {
+            for (int b = a + 1; b < pool.size(); b++) {
+                record(shared, pool.get(a), pool.get(b));
+            }
+        }
+        int counter = names.size();
+        while (pool.size() > 1) {
+            Cluster bestA = null;
+            Cluster bestB = null;
+            int best = MIN_SIZE - 1;
+            for (int a = 0; a < pool.size(); a++) {
+                for (int b = a + 1; b < pool.size(); b++) {
+                    int n = shared.get(pool.get(a)).get(pool.get(b));
+                    if (n > best) {
+                        best = n;
+                        bestA = pool.get(a);
+                        bestB = pool.get(b);
+                    }
+                }
+            }
+            if (bestA == null) {
+                break;
+            }
+            Cluster a = bestA;
+            Cluster b = bestB;
+            if (best == a.size) {
+                b.parent = a; // a is part of b
+                pool.remove(b);
+            } else if (best == b.size) {
+                a.parent = b;
+                pool.remove(a);
+            } else {
+                long[] bits = new long[a.bits.length];
+                for (int k = 0; k < bits.length; k++) {
+                    bits[k] = a.bits[k] & b.bits[k];
+                }
+                List<String> order = new ArrayList<>();
+                for (String l : a.order) {
+                    if (b.contains(index.get(l))) {
+                        order.add(l);
+                    }
+                }
+                Cluster c = new Cluster(bits, List.copyOf(order));
+                c.name = "s" + counter++;
+                a.parent = c;
+                b.parent = c;
+                pool.remove(a);
+                pool.remove(b);
+                for (Cluster other : pool) {
+                    record(shared, c, other);
+                }
+                pool.add(c);
+                all.add(c);
+            }
+        }
+        Map<String, List<String>> definitions = new LinkedHashMap<>();
+        for (Cluster c : all) {
+            List<String> tokens = new ArrayList<>();
+            for (String l : c.order) {
+                if (c.parent == null || !c.parent.contains(index.get(l))) {
+                    tokens.add(l);
+                }
+            }
+            if (c.parent != null) {
+                tokens.add(REF + c.parent.name);
+            }
+            definitions.put(c.name, List.copyOf(tokens));
+        }
+        return definitions;
+    }
+
+    private static void record(Map<Cluster, Map<Cluster, Integer>> shared, Cluster a, Cluster b) {
+        int n = 0;
+        for (int k = 0; k < Math.min(a.bits.length, b.bits.length); k++) {
+            n += Long.bitCount(a.bits[k] & b.bits[k]);
+        }
+        shared.computeIfAbsent(a, x -> new HashMap<>()).put(b, n);
+        shared.computeIfAbsent(b, x -> new HashMap<>()).put(a, n);
+    }
+
+    private boolean allExpand(Map<String, List<String>> definitions) {
         for (Map.Entry<List<String>, List<String>> e : encoded.entrySet()) {
-            if (!expand(e.getValue(), definitions).equals(e.getKey())) {
+            List<String> expansion = expand(e.getValue(), definitions);
+            if (expansion.size() != e.getKey().size() || !new HashSet<>(expansion).equals(new HashSet<>(e.getKey()))) {
                 throw new AssertionError("location sets change a list: " + e.getValue());
             }
         }
         for (Map.Entry<Integer, String> e : names.entrySet()) {
-            if (!expand(List.of(REF + e.getValue()), definitions).equals(candidates.get(e.getKey()))) {
+            if (!new HashSet<>(expand(List.of(REF + e.getValue()), definitions)).equals(candidateSets.get(e.getKey()))) {
                 throw new AssertionError("location set " + e.getValue() + " changed");
             }
         }

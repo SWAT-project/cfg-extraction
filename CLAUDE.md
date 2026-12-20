@@ -492,9 +492,11 @@ changes the graph (sweep identical).
   this changes no fact (sweep: identical graphs), but a new input to a walk must be part of the key.
 - **Large location sets are written once** (`LocationSets`, `dataflowFacts` version 2): the sets
   `DataflowFacts.sharedSets()` names (callbacks, transitive walks, static initializers; field
-  locations resolved as on the nodes) go to `metadata.locationSets`, and a dataflow list refers to
-  one as `@<name>` where its expansion (first occurrence kept) stays exactly the list of version 1.
-  `-ea` checks every list; `-Dcfg.locationSets=off` writes version 1. A new kind of large set added to many lists belongs in `sharedSets()`;
+  locations resolved as on the nodes) go to `metadata.locationSets`, factored by what they share,
+  and a dataflow list refers to those it holds as `@<name>`. A list is a set: its locations and
+  those of the sets it refers to, in no order (nothing reads the order of a list); expanded, it
+  holds exactly the locations of version 1. `-ea` checks every list; `-Dcfg.locationSets=off`
+  writes version 1. A new kind of large set added to many lists belongs in `sharedSets()`;
   a reader of the graph must expand the references (SWAT's `SAGraph.expand_locations`,
   `scripts/regression_sweep.py` `expand_location_sets`) or handle them (SWAT's `Relevance`).
 - The JDK is in the view only so types resolve. Only application classes are expanded, which
