@@ -34,8 +34,9 @@ import sootup.java.core.views.JavaView;
  *
  * <p>A call naming an owner that is not listed but inherits, implements or is overridden by a
  * listed sink method ({@code PreparedStatement}'s implementation class, a subclass inheriting
- * {@code exec}) is not checked by the executor: {@link #unlistedOverrides} reports it, and SWAT never
- * answers SAFE then.
+ * {@code exec}) is not checked by the executor: {@link #scan} reports it ({@code unlistedSinkOverrides}),
+ * and SWAT never answers SAFE then. So is a method reference whose handle names such an owner
+ * ({@code st::executeQuery} typed with a driver class that overrides it).
  */
 final class SinkCalls {
 
@@ -83,20 +84,32 @@ final class SinkCalls {
 
     /** The listed method a lambda or method reference created by {@code indy} runs, or null. */
     String sinkReference(JDynamicInvokeExpr indy) {
+        for (MethodSignature sig : implementations(indy)) {
+            String owner = jvmName(sig.getDeclClassType()), desc = descriptor(sig);
+            if (sinks.isSinkCall(owner, sig.getName(), desc)) {
+                return owner + "." + sig.getName() + desc;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The methods the handles of a LambdaMetafactory {@code indy} name (the implementation of the
+     * lambda or method reference); none for another bootstrap method.
+     */
+    static List<MethodSignature> implementations(JDynamicInvokeExpr indy) {
+        List<MethodSignature> result = new ArrayList<>();
         if (!indy.getBootstrapMethodSignature().getDeclClassType().getFullyQualifiedName()
                 .equals("java.lang.invoke.LambdaMetafactory")) {
-            return null;
+            return result;
         }
         for (Immediate arg : indy.getBootstrapArgs()) {
             if (arg instanceof MethodHandle handle && handle.isMethodRef()
                     && handle.getReferenceSignature() instanceof MethodSignature sig) {
-                String owner = jvmName(sig.getDeclClassType()), desc = descriptor(sig);
-                if (sinks.isSinkCall(owner, sig.getName(), desc)) {
-                    return owner + "." + sig.getName() + desc;
-                }
+                result.add(sig);
             }
         }
-        return null;
+        return result;
     }
 
     /**
@@ -112,7 +125,14 @@ final class SinkCalls {
         if (invoke.isEmpty() || invoke.get() instanceof JDynamicInvokeExpr) {
             return null;
         }
-        MethodSignature sig = invoke.get().getMethodSignature();
+        return unlistedOverride(invoke.get().getMethodSignature());
+    }
+
+    /**
+     * The same for the method a call instruction or a method handle names ({@code sig}): the
+     * executor matches both by that owner (SinkTransformer: a bridge only for a listed handle).
+     */
+    String unlistedOverride(MethodSignature sig) {
         if (sig.getName().equals("<init>") || sig.getName().equals("<clinit>")) {
             return null;
         }
@@ -186,9 +206,20 @@ final class SinkCalls {
                             String where = m.getSignature() + " line " + PhantomGuardEmitter.lineNumberOf(stmt);
                             if (stmt.isInvokableStmt() && stmt.asInvokableStmt().getInvokeExpr()
                                     .filter(i -> i instanceof JDynamicInvokeExpr).isPresent()) {
-                                String ref = sinkReference((JDynamicInvokeExpr) stmt.asInvokableStmt().getInvokeExpr().get());
+                                JDynamicInvokeExpr indy = (JDynamicInvokeExpr) stmt.asInvokableStmt().getInvokeExpr().get();
+                                String ref = sinkReference(indy);
                                 if (ref != null) {
                                     refs.add(where + ": " + ref);
+                                }
+                                // A method reference whose handle names an unlisted owner that
+                                // inherits, implements or overrides a sink (st::executeQuery on a
+                                // driver class): the executor builds no bridge for it
+                                for (MethodSignature sig : implementations(indy)) {
+                                    String listed = unlistedOverride(sig);
+                                    if (listed != null) {
+                                        overrides.add(where + ": method reference " + jvmName(sig.getDeclClassType())
+                                                + "." + sig.getName() + descriptor(sig) + " -> " + listed);
+                                    }
                                 }
                                 continue;
                             }

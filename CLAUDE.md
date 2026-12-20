@@ -430,7 +430,9 @@ changes the graph (sweep identical).
   in static initializers and callbacks count like an `AssertionError` allocation.
 - **`unlistedSinkOverrides`**: application calls (whole application, clinits and callbacks
   included) naming an owner that is not listed but is a subtype or supertype of a listed owner
-  with the same name and descriptor (an inherited or implemented sink, e.g. a JDBC driver class).
+  with the same name and descriptor (an inherited or implemented sink, e.g. a JDBC driver class),
+  and LambdaMetafactory method references whose handle names such an owner (`st::executeQuery`
+  typed with a driver class; javac names the declaring class, so an inherited sink is listed).
   The executor does not check those; SWAT refuses SAFE when the list is non-empty.
 - **In prepared classes** the check (`SinkChecks.x` before the call) is application code (SWAT's
   `Prepare` adds it as an extra classpath entry; `ApplicationScope` carve-out

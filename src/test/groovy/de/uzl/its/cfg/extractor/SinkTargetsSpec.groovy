@@ -11,7 +11,8 @@ import java.nio.file.Path
 
 /**
  * Sink calls as target points ({@code --sinks}, SinkCalls): the raw call, a static initializer
- * and a callback that call a sink, a method reference to one, and a call naming an unlisted owner.
+ * and a callback that call a sink, a method reference to one, and a call or method reference naming
+ * an unlisted owner.
  * Without {@code --sinks} the graph has none of it.
  */
 class SinkTargetsSpec extends Specification {
@@ -42,6 +43,12 @@ ${body}
     static final String UNLISTED = program('static class Db { void query(String q) { } }\n  static class LoggingDb extends Db { }',
             'if (v == 3) { new LoggingDb().query(s); }')
     static final String TASK_LIST = 'Main$Db.query(Ljava/lang/String;)V sql 0\n'
+    /** Method references to the listed Db.query: through a subclass that overrides it (its handle
+     *  names the unlisted FastDb), and through one that inherits it (javac names Db). */
+    static final String UNLISTED_REF = program('static class Db { void query(String q) { } }\n'
+            + '  static class FastDb extends Db { void query(String q) { } }\n  static class LoggingDb extends Db { }',
+            'Consumer<String> f = new FastDb()::query; if (v == 3) { f.accept(s); }')
+    static final String INHERITED_REF = UNLISTED_REF.replace('new FastDb()::query', 'new LoggingDb()::query')
     /** The program's own asserts (main, a static initializer, a callback): targets of valid-assert, not sink points. */
     static final String ASSERTS = program('static class Init { static { if (System.nanoTime() == 1) throw new AssertionError(); } static void go() { } }\n'
             + '  static class Item { public String toString() { if (System.nanoTime() == 1) throw new AssertionError(); return "i"; } }',
@@ -96,6 +103,8 @@ public class SinkChecks {
         graphs.unlisted = extract('unlisted', UNLISTED, ['--sinks', taskList.toString()])
         graphs.asserts = extract('asserts', ASSERTS, ['--sinks', 'default'])
         graphs.checked = extract('checked', CHECKED, ['--sinks', 'default'], ['SinkChecks.java': ORACLE])
+        graphs.unlistedRef = extract('unlisted-ref', UNLISTED_REF, ['--sinks', taskList.toString()])
+        graphs.inheritedRef = extract('inherited-ref', INHERITED_REF, ['--sinks', taskList.toString()])
         graphs.listed = extract('listed', UNLISTED.replace('new LoggingDb().query(s)', 'new Db().query(s)'),
                 ['--sinks', taskList.toString()])
     }
@@ -166,6 +175,20 @@ public class SinkChecks {
         graphs.listed.metadata.sinkPointIds.size() == 1
         graphs.listed.metadata.unlistedSinkOverrides == []
     }
+
+    def "a method reference naming an unlisted owner that overrides a listed sink is reported"() {
+        expect: "FastDb::query: the executor builds no bridge for it"
+        graphs.unlistedRef.metadata.sinkMethodRefs == null
+        graphs.unlistedRef.metadata.unlistedSinkOverrides.size() == 1
+        graphs.unlistedRef.metadata.unlistedSinkOverrides[0].endsWith(
+                'method reference Main$FastDb.query(Ljava/lang/String;)V -> Main$Db.query(Ljava/lang/String;)V')
+
+        and: "LoggingDb::query names Db.query: a sink method reference, checked through the bridge"
+        graphs.inheritedRef.metadata.sinkMethodRefs.size() == 1
+        graphs.inheritedRef.metadata.sinkMethodRefs[0].endsWith('Main$Db.query(Ljava/lang/String;)V')
+        graphs.inheritedRef.metadata.unlistedSinkOverrides == []
+    }
+
     def "sink points: a static initializer and a callback that reach a sink"() {
         given:
         List<Map> triggers = nodes(graphs.clinit) { it.statement.contains('Main$Init: void go()') }
