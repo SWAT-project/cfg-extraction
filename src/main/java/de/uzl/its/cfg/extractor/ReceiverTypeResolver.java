@@ -526,7 +526,7 @@ public class ReceiverTypeResolver {
     }
 
     private boolean isApplicationType(ClassType type) {
-        return view.getClass(type).map(SootClass::isApplicationClass).orElse(false);
+        return de.uzl.its.cfg.ExtractorView.isApplicationClass(view, type);
     }
 
     /**
@@ -566,7 +566,7 @@ public class ReceiverTypeResolver {
      */
     private List<ClassType> concreteApplicationTypes() {
         if (concreteApplicationTypes == null) {
-            concreteApplicationTypes = view.getClasses()
+            concreteApplicationTypes = de.uzl.its.cfg.ExtractorView.classpathClasses(view)
                     .filter(SootClass::isApplicationClass)
                     .filter(sootClass -> !sootClass.isInterface() && !sootClass.isAbstract())
                     .map(sootClass -> (ClassType) sootClass.getType())
@@ -589,7 +589,7 @@ public class ReceiverTypeResolver {
     private boolean mayBeLambda(ClassType type) {
         if (lambdaInterfaces == null) {
             lambdaInterfaces = new HashSet<>();
-            view.getClasses().filter(SootClass::isApplicationClass)
+            de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(SootClass::isApplicationClass)
                     .flatMap(sootClass -> sootClass.getMethods().stream())
                     .filter(SootMethod::hasBody)
                     .flatMap(method -> method.getBody().getControlFlowGraph().getStmts().stream())

@@ -195,7 +195,7 @@ final class SinkCalls {
     Scan scan() {
         List<String> refs = new ArrayList<>();
         List<String> overrides = new ArrayList<>();
-        view.getClasses().filter(SootClass::isApplicationClass)
+        de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(SootClass::isApplicationClass)
                 .sorted(java.util.Comparator.comparing(c -> c.getType().getFullyQualifiedName()))
                 .forEach(c -> {
                     for (SootMethod m : c.getMethods()) {

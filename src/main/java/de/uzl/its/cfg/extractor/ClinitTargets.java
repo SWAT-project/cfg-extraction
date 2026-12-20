@@ -276,6 +276,25 @@ final class ClinitTargets {
      * when the named class is a library class (an application subclass of java.io.PrintWriter).
      */
     Set<SootMethod> possibleCallees(MethodSignature sig) {
+        if (hierarchy instanceof sootup.core.typehierarchy.MutableTypeHierarchy mutable
+                && mutable.getModificationCount() != calleesModificationCount) {
+            // A type added to the hierarchy since (resolved on demand) may add a subtype
+            calleesBySignature.clear();
+            calleesModificationCount = mutable.getModificationCount();
+        }
+        Set<SootMethod> cached = calleesBySignature.get(sig);
+        if (cached == null) {
+            cached = java.util.Collections.unmodifiableSet(computePossibleCallees(sig));
+            calleesBySignature.put(sig, cached);
+        }
+        return cached;
+    }
+
+    /** possibleCallees by signature: it asks the hierarchy for every subtype, which is slow for JDK types. */
+    private final java.util.Map<MethodSignature, Set<SootMethod>> calleesBySignature = new java.util.HashMap<>();
+    private long calleesModificationCount = -1;
+
+    private Set<SootMethod> computePossibleCallees(MethodSignature sig) {
         ClassType declared = sig.getDeclClassType();
         Set<SootMethod> callees = new LinkedHashSet<>();
         Stream.concat(Stream.of(declared), Stream.concat(supertypes(declared), subtypes(declared)))
@@ -336,6 +355,6 @@ final class ClinitTargets {
     }
 
     boolean isApplicationClass(ClassType type) {
-        return view.getClass(type).map(SootClass::isApplicationClass).orElse(false);
+        return de.uzl.its.cfg.ExtractorView.isApplicationClass(view, type);
     }
 }

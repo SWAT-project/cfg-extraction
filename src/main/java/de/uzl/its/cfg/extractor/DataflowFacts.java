@@ -639,7 +639,7 @@ final class DataflowFacts {
     /** What the library may run through callbacks into the application (see CallbackTargets). */
     private Effects callbackEffects() {
         if (callbackEffects == null) {
-            callbackEffects = transitiveEffects(CallbackTargets.candidates(view));
+            callbackEffects = transitiveEffects(callbackCandidates());
         }
         return callbackEffects;
     }
@@ -662,11 +662,116 @@ final class DataflowFacts {
         return effects;
     }
 
+    /** transitiveEffects by its starts' signatures, in order: the walk depends on nothing else. */
+    private final Map<List<MethodSignature>, Effects> transitiveEffectsByStarts = new HashMap<>();
+
+    /** One method's part of a transitiveEffects walk (see Step), by method. */
+    private final Map<SootMethod, Step> steps = new HashMap<>();
+
+    /** CallbackTargets.candidates(view), computed once (it scans every application class). */
+    private Set<SootMethod> callbackCandidates;
+
+    private Set<SootMethod> callbackCandidates() {
+        if (callbackCandidates == null) {
+            callbackCandidates = java.util.Collections.unmodifiableSet(CallbackTargets.candidates(view));
+        }
+        return callbackCandidates;
+    }
+
     /**
      * The global effects of running any of {@code starts}: the global locations their statements
      * (and those of every method, static initializer and callback they may run) write and read.
+     * The result is shared: callers must not change it.
      */
     Effects transitiveEffects(Collection<SootMethod> starts) {
+        List<MethodSignature> key = starts.stream().map(SootMethod::getSignature).toList();
+        Effects cached = transitiveEffectsByStarts.get(key);
+        if (cached == null) {
+            cached = walkEffects(starts);
+            transitiveEffectsByStarts.put(key, cached);
+        }
+        return cached;
+    }
+
+    /** Marks where a method's step queues the callback candidates (if no step of the walk did yet). */
+    private static final Object QUEUE_CALLBACKS = new Object();
+
+    /**
+     * What one method contributes to a transitiveEffects walk, in statement order: the global
+     * locations it writes and reads (in the order the walk adds them), whether it may terminate,
+     * and what it queues: callees (SootMethods) and QUEUE_CALLBACKS where the callback candidates
+     * would be queued. It depends only on the method, so walks share it.
+     */
+    private record Step(List<String> writes, List<String> reads, boolean terminates, List<Object> next) {
+    }
+
+    private Step step(SootMethod method) {
+        Step cached = steps.get(method);
+        if (cached != null) {
+            return cached;
+        }
+        List<String> writes = new ArrayList<>();
+        List<String> reads = new ArrayList<>();
+        boolean terminates = false;
+        List<Object> next = new ArrayList<>();
+        boolean callbacksMarked = false;
+        for (Stmt stmt : method.getBody().getControlFlowGraph().getStmts()) {
+            CFGNode scratch = new CFGNode("scratch", "", "", -1);
+            Optional<AbstractInvokeExpr> invoke = stmt.isInvokableStmt()
+                    ? stmt.asInvokableStmt().getInvokeExpr() : Optional.empty();
+            CallKind kind = CallKind.LIBRARY;
+            if (invoke.isPresent()) {
+                if (invoke.get() instanceof JDynamicInvokeExpr indy) {
+                    Optional<Set<SootMethod>> lambdas = CallbackTargets.lambdaTargets(indy, view);
+                    if (lambdas.isPresent()) {
+                        next.addAll(lambdas.get());
+                    }
+                } else {
+                    Set<SootMethod> callees = clinits.possibleCallees(invoke.get().getMethodSignature());
+                    next.addAll(callees);
+                    if (!callees.isEmpty() && clinits.isApplicationClass(invoke.get().getMethodSignature().getDeclClassType())) {
+                        kind = CallKind.APPLICATION; // its effects come from walking the callees
+                    }
+                }
+            }
+            // Library calls here are classified as at a node, but without the callbacks, which
+            // are walked as methods of their own below.
+            annotateWithoutCallbacks(scratch, stmt, kind);
+            if (scratch.getDataflow() != null) {
+                for (List<List<String>> pair : scratch.getDataflow()) {
+                    pair.get(0).stream().filter(DataflowFacts::isGlobal).forEach(writes::add);
+                    pair.get(1).stream().filter(DataflowFacts::isGlobal).forEach(reads::add);
+                    if (!callbacksMarked && (pair.get(0).contains(LIB) || invoke.isPresent()
+                            && kind == CallKind.LIBRARY && mayCallBackByFact(invoke.get()))) {
+                        callbacksMarked = true;
+                        next.add(QUEUE_CALLBACKS);
+                    }
+                }
+            }
+            if (Boolean.TRUE.equals(scratch.getTerminates())) {
+                terminates = true;
+            }
+            for (ClassType triggered : ClinitTargets.triggeredClasses(stmt)) {
+                if (!triggered.equals(entryClass)) {
+                    next.addAll(clinits.initializers(triggered, entryClass));
+                    if (clinits.initializesClasspathLibrary(triggered)) {
+                        // A classpath library initializer: library state, and callbacks (below)
+                        writes.addAll(allLibraryState());
+                        reads.addAll(allLibraryState());
+                        if (!callbacksMarked) {
+                            callbacksMarked = true;
+                            next.add(QUEUE_CALLBACKS);
+                        }
+                    }
+                }
+            }
+        }
+        Step step = new Step(writes, reads, terminates, next);
+        steps.put(method, step);
+        return step;
+    }
+
+    private Effects walkEffects(Collection<SootMethod> starts) {
         Effects effects = new Effects();
         Deque<SootMethod> work = new ArrayDeque<>(starts);
         Set<MethodSignature> seen = new HashSet<>();
@@ -677,56 +782,19 @@ final class DataflowFacts {
             if (!method.hasBody()) {
                 continue;
             }
+            Step step = step(method);
+            effects.writes.addAll(step.writes());
+            effects.reads.addAll(step.reads());
+            effects.terminates |= step.terminates();
             List<SootMethod> next = new ArrayList<>();
-            for (Stmt stmt : method.getBody().getControlFlowGraph().getStmts()) {
-                CFGNode scratch = new CFGNode("scratch", "", "", -1);
-                Optional<AbstractInvokeExpr> invoke = stmt.isInvokableStmt()
-                        ? stmt.asInvokableStmt().getInvokeExpr() : Optional.empty();
-                CallKind kind = CallKind.LIBRARY;
-                if (invoke.isPresent()) {
-                    if (invoke.get() instanceof JDynamicInvokeExpr indy) {
-                        Optional<Set<SootMethod>> lambdas = CallbackTargets.lambdaTargets(indy, view);
-                        if (lambdas.isPresent()) {
-                            next.addAll(lambdas.get());
-                        }
-                    } else {
-                        Set<SootMethod> callees = clinits.possibleCallees(invoke.get().getMethodSignature());
-                        next.addAll(callees);
-                        if (!callees.isEmpty() && clinits.isApplicationClass(invoke.get().getMethodSignature().getDeclClassType())) {
-                            kind = CallKind.APPLICATION; // its effects come from walking the callees
-                        }
+            for (Object item : step.next()) {
+                if (item == QUEUE_CALLBACKS) {
+                    if (!callbacksQueued) {
+                        callbacksQueued = true;
+                        next.addAll(callbackCandidates());
                     }
-                }
-                // Library calls here are classified as at a node, but without the callbacks, which
-                // are walked as methods of their own below.
-                annotateWithoutCallbacks(scratch, stmt, kind);
-                if (scratch.getDataflow() != null) {
-                    for (List<List<String>> pair : scratch.getDataflow()) {
-                        pair.get(0).stream().filter(DataflowFacts::isGlobal).forEach(effects.writes::add);
-                        pair.get(1).stream().filter(DataflowFacts::isGlobal).forEach(effects.reads::add);
-                        if (!callbacksQueued && (pair.get(0).contains(LIB) || invoke.isPresent()
-                                && kind == CallKind.LIBRARY && mayCallBackByFact(invoke.get()))) {
-                            callbacksQueued = true;
-                            next.addAll(CallbackTargets.candidates(view));
-                        }
-                    }
-                }
-                if (Boolean.TRUE.equals(scratch.getTerminates())) {
-                    effects.terminates = true;
-                }
-                for (ClassType triggered : ClinitTargets.triggeredClasses(stmt)) {
-                    if (!triggered.equals(entryClass)) {
-                        next.addAll(clinits.initializers(triggered, entryClass));
-                        if (clinits.initializesClasspathLibrary(triggered)) {
-                            // A classpath library initializer: library state, and callbacks (below)
-                            effects.writes.addAll(allLibraryState());
-                            effects.reads.addAll(allLibraryState());
-                            if (!callbacksQueued) {
-                                callbacksQueued = true;
-                                next.addAll(CallbackTargets.candidates(view));
-                            }
-                        }
-                    }
+                } else {
+                    next.add((SootMethod) item);
                 }
             }
             for (SootMethod callee : next) {
@@ -863,6 +931,6 @@ final class DataflowFacts {
     }
 
     static boolean isApplication(JavaView view, ClassType type) {
-        return view.getClass(type).map(SootClass::isApplicationClass).orElse(false);
+        return de.uzl.its.cfg.ExtractorView.isApplicationClass(view, type);
     }
 }

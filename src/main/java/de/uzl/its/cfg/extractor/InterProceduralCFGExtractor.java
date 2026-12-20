@@ -212,7 +212,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
                 if (names == null) {
                     // The resources could not be read: every application class may be named there
                     names = new HashSet<>();
-                    for (var c : view.getClasses().filter(c -> c.isApplicationClass()).toList()) {
+                    for (var c : de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(c -> c.isApplicationClass()).toList()) {
                         names.add(c.getType().getFullyQualifiedName());
                     }
                 }
@@ -933,9 +933,7 @@ public class InterProceduralCFGExtractor implements CFGExtractor {
     }
 
     private boolean isApplicationMethod(MethodSignature methodSig) {
-        return view.getClass(methodSig.getDeclClassType())
-                .map(sootClass -> sootClass.isApplicationClass())
-                .orElse(false);
+        return de.uzl.its.cfg.ExtractorView.isApplicationClass(view, methodSig.getDeclClassType());
     }
 
     private boolean isCallSite(Stmt stmt) {

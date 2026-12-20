@@ -59,7 +59,7 @@ final class PseudoExceptions {
     /** The pseudo types handlers anywhere in the application can catch. */
     static PseudoExceptions forProgram(JavaView view) {
         PseudoExceptions pseudo = new PseudoExceptions(view.getTypeHierarchy());
-        view.getClasses().filter(SootClass::isApplicationClass)
+        de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(SootClass::isApplicationClass)
                 .flatMap(c -> c.getMethods().stream())
                 .filter(SootMethod::hasBody)
                 .forEach(m -> {

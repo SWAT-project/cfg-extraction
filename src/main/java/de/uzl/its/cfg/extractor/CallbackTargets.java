@@ -86,7 +86,7 @@ final class CallbackTargets {
 
     private static Set<SootMethod> allCandidates(JavaView view) {
         Set<SootMethod> candidates = new LinkedHashSet<>();
-        view.getClasses().filter(SootClass::isApplicationClass).forEach(c -> {
+        de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(SootClass::isApplicationClass).forEach(c -> {
             Set<String> librarySubSignatures = librarySubSignatures(c, view);
             for (SootMethod m : c.getMethods()) {
                 if (!m.isStatic() && !m.isPrivate() && !m.getName().startsWith("<")
@@ -162,11 +162,11 @@ final class CallbackTargets {
         for (Immediate arg : indy.getBootstrapArgs()) {
             if (arg instanceof MethodHandle handle && handle.isMethodRef()
                     && handle.getReferenceSignature() instanceof MethodSignature sig) {
-                view.getMethod(sig).filter(m -> view.getClass(sig.getDeclClassType())
-                        .map(SootClass::isApplicationClass).orElse(false)).ifPresent(targets::add);
+                view.getMethod(sig).filter(m -> de.uzl.its.cfg.ExtractorView.isApplicationClass(view, sig.getDeclClassType()))
+                        .ifPresent(targets::add);
                 if ((handle.getKind() == MethodHandle.Kind.REF_INVOKE_VIRTUAL
                         || handle.getKind() == MethodHandle.Kind.REF_INVOKE_INTERFACE)
-                        && view.getClass(sig.getDeclClassType()).map(SootClass::isApplicationClass).orElse(false)) {
+                        && de.uzl.its.cfg.ExtractorView.isApplicationClass(view, sig.getDeclClassType())) {
                     targets.addAll(overrides(sig, view));
                 }
             }

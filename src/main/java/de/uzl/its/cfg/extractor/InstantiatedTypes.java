@@ -237,7 +237,7 @@ final class InstantiatedTypes {
 
     private Result run(List<SootMethod> roots) {
         // Classes the library may instantiate by name: everything named in a resource
-        view.getClasses().filter(SootClass::isApplicationClass).forEach(c -> {
+        de.uzl.its.cfg.ExtractorView.classpathClasses(view).filter(SootClass::isApplicationClass).forEach(c -> {
             String name = c.getType().getFullyQualifiedName();
             if (namedInResources.contains(name) || namedInResources.contains(name.replace('$', '.'))) {
                 instantiateByName(c.getType(), "named in a classpath resource");

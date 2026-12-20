@@ -356,11 +356,12 @@ public class Main {
         // The JDK is needed so that the view's TypeHierarchy can resolve java.lang.* types.
         // Without it, anything that looks up an exception type (e.g. StmtExceptionAnalyzer)
         // fails with "The given exceptionType ... is not in type hierarchy!".
-        AnalysisInputLocation jdkInputLocation = new JrtFileSystemAnalysisInputLocation(SourceType.Library,
+        // ExtractorView reads only the JDK classes' headers for the type hierarchy and converts a JDK
+        // class when it is asked for (2-3 s and over 1 GB of heap less per run, same hierarchy).
+        JrtFileSystemAnalysisInputLocation jdkInputLocation = new JrtFileSystemAnalysisInputLocation(SourceType.Library,
                 List.of() /* no BodyInterceptors to prevent Jimple reshaping the code */);
 
-        inputLocations.add(jdkInputLocation);
-        JavaView view = new JavaView(inputLocations);
+        JavaView view = new ExtractorView(inputLocations, jdkInputLocation);
         logger.info("SootUp view created successfully");
 
         // Step 2: Get all classes in the analysis scope
@@ -577,14 +578,39 @@ public class Main {
                     .filter(m -> m.getName().equals(name) && IntraProceduralCFGExtractor.jvmDescriptor(m).equals(desc))
                     .findFirst();
         }
+        // In the class file's order: SootUp's method set iterates in identity-hash order, which
+        // changes with anything else the JVM allocates, so "the first" was arbitrary
+        List<String> declared = declarationOrder(entryClass);
         List<? extends SootMethod> named = entryClass.getMethods().stream()
                 .filter(m -> m.getName().equals(entry))
+                .sorted(java.util.Comparator.<SootMethod>comparingInt(m -> {
+                    int i = declared.indexOf(m.getName() + IntraProceduralCFGExtractor.jvmDescriptor(m));
+                    return i < 0 ? Integer.MAX_VALUE : i;
+                }).thenComparing(m -> IntraProceduralCFGExtractor.jvmDescriptor(m)))
                 .toList();
         if (named.size() > 1) {
             logger.warn("Entry method name {} has {} overloads {}; taking the first, give name(desc) to choose",
                     entry, named.size(), named.stream().map(m -> entry + IntraProceduralCFGExtractor.jvmDescriptor(m)).toList());
         }
         return named.stream().findFirst();
+    }
+
+    /** The class's methods as {@code name(desc)}, in the order its class file declares them; empty if unreadable. */
+    private static List<String> declarationOrder(JavaSootClass c) {
+        List<String> order = new ArrayList<>();
+        try {
+            byte[] bytes = Files.readAllBytes(c.getClassSource().getSourcePath());
+            new org.objectweb.asm.ClassReader(bytes).accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                @Override
+                public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {
+                    order.add(name + desc);
+                    return null;
+                }
+            }, org.objectweb.asm.ClassReader.SKIP_CODE);
+        } catch (IOException | RuntimeException e) {
+            logger.debug("Could not read the declaration order of {}: {}", c.getType(), e.toString());
+        }
+        return order;
     }
 
     private static void printUsage() {

@@ -11,7 +11,7 @@ execution. See `INTER_PROCEDURAL.md` for the graph format and how it is built.
 java -ea -jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar <classes-dir> <out-dir> <MainClass> main inter
 ```
 
-- The entry method is a name (the first method of that name, with a warning if it is
+- The entry method is a name (the first method of that name in the class file, with a warning if it is
   overloaded) or `name(desc)` with a JVM descriptor, e.g. `drive(Ljava/lang/String;)V`; the output
   file is named by the name alone. Options (`--...`) may come anywhere; one with a value
   (`Main.VALUE_OPTIONS`) takes `--opt value` or `--opt=value`. `--instrumented-include/-exclude`
@@ -49,11 +49,16 @@ the sweep and SWAT's comparison need the old version as the baseline.
    `LoopFactsSpec`, ...).
 2. **Graph sweep**, for any change to the graph or the facts:
    ```bash
-   scripts/regression_sweep.py --jar <base jar> --out base.jsonl
-   scripts/regression_sweep.py --jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar --out new.jsonl
+   scripts/regression_sweep.py --jar <base jar> --label base --out base.jsonl
+   scripts/regression_sweep.py --jar build/libs/cfg-extractor-1.0-SNAPSHOT-all.jar --label new --out new.jsonl
    scripts/regression_sweep.py --compare base.jsonl new.jsonl
+   scripts/regression_sweep.py --compare-graphs <work>/out/base <work>/out/new
    ```
-   It checks that SWAT's `SAGraph` loads every graph. Add `--prepare <symbolic-executor.jar>` to
+   It checks that SWAT's `SAGraph` loads every graph. `--compare-graphs` compares every graph,
+   metadata and loop facts file of two sweeps in full, up to key and list order and the numbering
+   of methods in node ids (`m<k>_`, the order of expansion: it follows SootUp's hash-ordered sets,
+   so it changes with unrelated code); a change that should not change the graph must show 0
+   different files. Add `--prepare <symbolic-executor.jar>` to
    sweep prepared classes (what SWAT uses), `--filter <regex>` to narrow it, `--bench-root <dir>`
    for another sv-benchmarks checkout (`--prepare` runs in its `targets/sv-comp`), and
    `--extractor-args '<options>'` for extra extractor options.
@@ -472,6 +477,19 @@ changes the graph (sweep identical).
   locals of their own, but a local can still have several definitions, so a union over all of
   them can mislead. Filter by type or use the definitions that actually reach the use.
 - `exceptionalSuccessors()` returns an unordered map; handler order is lost.
+- **Never call `view.getClasses()`, and never `getClass` on every type a hierarchy query returns.**
+  In SootUp 3.0.1 `getClasses()` converts every class of every input location, the JDK's ~27,000
+  included (2-3 s and over 1 GB per run), and so does `ViewTypeHierarchy`'s first query. Main's view
+  is an `ExtractorView`: its hierarchy reads the JDK's class headers only (`JdkHeaders`, kept in a
+  file per JDK in `java.io.tmpdir`, `-Dcfg.jdkHeaderCache=<dir>|off`), and converts a JDK class
+  when asked for it. Use `ExtractorView.classpathClasses(view)` for "all application classes" and
+  `ExtractorView.isApplicationClass(view, type)` instead of `view.getClass(type).map(isApplicationClass)`
+  (`subtypesOf(java.lang.Object)` is the whole JDK). Both fall back to the plain lookups on any
+  other view.
+- **Whole-program walks are shared.** `DataflowFacts.transitiveEffects` caches each method's part of
+  a walk (`Step`) and each walk by its starts, `ClinitTargets.possibleCallees` its result per
+  signature; the callback candidates are computed once. The walks only depend on the view, so
+  this changes no fact (sweep: identical graphs), but a new input to a walk must be part of the key.
 - The JDK is in the view only so types resolve. Only application classes are expanded, which
   mirrors SWAT's instrumentation scope (`instrumentation.excludePackages` in
   `../SWAT/targets/sv-comp/sv-comp.cfg`).
