@@ -256,6 +256,95 @@ def summarize(results):
     print('  largest:', [(r['category'] + '/' + r['benchmark'], r['nodes'], r.get('extract_s')) for r in big])
 
 
+def canonical(value):
+    """A graph or metadata value with dict keys and every list sorted: equal iff the two differ at
+    most in key and list order (the extractor's output order is not deterministic)."""
+    if isinstance(value, dict):
+        return {k: canonical(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        items = [canonical(v) for v in value]
+        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
+    return value
+
+
+METHOD_ID = re.compile(r'(?<![A-Za-z0-9_$])m(\d+)_(?=node|guard|uncaught)')
+
+
+def rename_methods(graph):
+    """The graph with each node id's method number (m<k>_..., the order in which the extractor
+    expanded the methods, which follows set and hash orders) replaced by the method's signature,
+    in every string of the graph. Graph files only; other values are returned as they are."""
+    if not isinstance(graph, dict) or not isinstance(graph.get('nodes'), list):
+        return graph
+    names = {}
+    for n in graph['nodes']:
+        m = METHOD_ID.match(n.get('id', ''))
+        meta = n.get('metadata') or ''
+        if m and meta.startswith('method: '):
+            names.setdefault(m.group(1), meta[len('method: '):])
+
+    def fix(v):
+        if isinstance(v, str):
+            return METHOD_ID.sub(lambda m: f'{names.get(m.group(1), "m" + m.group(1))}_', v)
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        if isinstance(v, dict):
+            return {fix(k): fix(x) for k, x in v.items()}
+        return v
+    return fix(graph)
+
+
+def first_difference(a, b, path='$'):
+    """Where two canonical values first differ, for the report."""
+    if type(a) is not type(b):
+        return f'{path}: {type(a).__name__} vs {type(b).__name__}'
+    if isinstance(a, dict):
+        for k in sorted(a.keys() | b.keys()):
+            if k not in a or k not in b:
+                return f'{path}.{k}: only in {"new" if k in b else "base"}'
+            d = first_difference(a[k], b[k], f'{path}.{k}')
+            if d:
+                return d
+        return None
+    if isinstance(a, list):
+        if len(a) != len(b):
+            only_a = [x for x in a if x not in b][:2]
+            only_b = [x for x in b if x not in a][:2]
+            return f'{path}: {len(a)} vs {len(b)} items; base only {json.dumps(only_a)[:300]}; new only {json.dumps(only_b)[:300]}'
+        for i, (x, y) in enumerate(zip(a, b)):
+            d = first_difference(x, y, f'{path}[{i}]')
+            if d:
+                return d
+        return None
+    return None if a == b else f'{path}: {json.dumps(a)[:200]} vs {json.dumps(b)[:200]}'
+
+
+def compare_graphs(base_dir, new_dir):
+    """Compares every graph, metadata and loop facts file under two sweep output directories
+    (--work/out/<label>) up to key and list order and the numbering of methods in node ids
+    (rename_methods). Exit status 1 on any difference."""
+    base_dir, new_dir = Path(base_dir), Path(new_dir)
+    names = ('*_interprocedural.json', '*_metadata.json', 'loop_facts.json')
+    files = sorted({p.relative_to(base_dir) for n in names for p in base_dir.rglob(n)}
+                   | {p.relative_to(new_dir) for n in names for p in new_dir.rglob(n)})
+    same = differ = missing = 0
+    for rel in files:
+        a, b = base_dir / rel, new_dir / rel
+        if not a.exists() or not b.exists():
+            missing += 1
+            print(f'MISSING {rel}: only in {"new" if b.exists() else "base"}')
+            continue
+        ca = canonical(rename_methods(json.loads(a.read_text())))
+        cb = canonical(rename_methods(json.loads(b.read_text())))
+        if ca == cb:
+            same += 1
+        else:
+            differ += 1
+            print(f'DIFFERS {rel}: {first_difference(ca, cb)}')
+    print(f'files: {len(files)}  identical: {same}  different: {differ}  missing: {missing}')
+    return differ == 0 and missing == 0
+
+
 def load(path):
     return {(r['category'], r['benchmark']): r for r in map(json.loads, open(path))}
 
@@ -309,6 +398,8 @@ if __name__ == '__main__':
     p.add_argument('--prepare', metavar='EXECUTOR_JAR',
                    help="run the extractor on the classes prepared by SWAT's executor jar (de.uzl.its.swat.prepare.Prepare)")
     p.add_argument('--compare', nargs=2, metavar=('BASE', 'NEW'))
+    p.add_argument('--compare-graphs', nargs=2, metavar=('BASE_DIR', 'NEW_DIR'),
+                   help='compare the graphs of two sweeps (--work/out/<label>) up to key and list order')
     p.add_argument('--bench-root', help=f'sv-benchmarks java directory (default {BENCH_ROOT}); '
                    '--prepare runs in its targets/sv-comp parent, with that sv-comp.cfg')
     p.add_argument('--extractor-args', default='', help='extra extractor options, one string (split on spaces)')
@@ -317,7 +408,9 @@ if __name__ == '__main__':
         BENCH_ROOT = Path(a.bench_root)
         SV_COMP_DIR = BENCH_ROOT.parents[1]
     EXTRACTOR_ARGS = a.extractor_args.split()
-    if a.compare:
+    if a.compare_graphs:
+        sys.exit(0 if compare_graphs(*a.compare_graphs) else 1)
+    elif a.compare:
         compare(*a.compare)
     else:
         sweep(a)
