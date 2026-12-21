@@ -150,7 +150,7 @@ metadata `callbacksDroppedByRta` (SWAT: a callback into one at run time refutes 
   (not those passed to SWAT's helpers: `Witness.recordValue(.., "Main", ..)`), every application
   class named in a non-class classpath resource (any token, also in jars and nested jars), lambda
   interfaces. Constructors and initializers of classes named by a string or resource count as
-  callbacks (coarse: `ClinitTargets` follows `Object.<init>` to every no-argument constructor).
+  callbacks (a constructor's walk counts its class's initializer).
 - **Open** (every candidate counts, as before) on anything reachable that creates objects out of
   sight: reflection and method handles, `Class` methods other than a harmless list, class
   loaders, natives, an opaque `invokedynamic`, (de)serialization, the JDK services that load
@@ -488,7 +488,7 @@ changes the graph (sweep identical).
   other view.
 - **Whole-program walks are shared.** `DataflowFacts.transitiveEffects` caches each method's part of
   a walk (`Step`) and each walk by its starts, `ClinitTargets.possibleCallees` its result per
-  signature; the callback candidates are computed once. The walks only depend on the view, so
+  signature and call kind; the callback candidates are computed once. The walks only depend on the view, so
   this changes no fact (sweep: identical graphs), but a new input to a walk must be part of the key.
 - **Large location sets are written once** (`LocationSets`, `dataflowFacts` version 2): the sets
   `DataflowFacts.sharedSets()` names (callbacks, transitive walks, static initializers; field

@@ -391,7 +391,12 @@ method. See the visualization section of README.md for all options.
    that first uses the class, so `ClinitTargets` marks every statement that may initialize a class
    whose initializer can reach an assert (`new`, static calls, static field accesses, also through
    superclasses; lambda creation, which initializes the functional interface's superinterfaces
-   with default methods; transitively through calls and other initializers) as an assertion point. A
+   with default methods; transitively through calls and other initializers) as an assertion point.
+   The walk follows virtual and interface calls to every application override, but static and
+   special calls only to what the JVM resolves (a constructor's `super()` runs one constructor,
+   not every no-argument one; `ClinitTargets.possibleCallees`): every walked static method or
+   constructor counts its class's initializer, so the coarser rule made unrelated initializers
+   reachable (Vul4J 42: 26 spurious assertion points on `Os.OS_NAME`). A
    method reference `Foo::m` or `Foo::new` initializes `Foo` when it runs, not when it is created,
    so as a callback (section 7) it reaches an assert if `Foo`'s initializer does. Which
    use comes first is only known at run time, so every such use counts

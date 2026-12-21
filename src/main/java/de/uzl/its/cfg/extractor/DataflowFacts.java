@@ -747,7 +747,7 @@ final class DataflowFacts {
                         next.addAll(lambdas.get());
                     }
                 } else {
-                    Set<SootMethod> callees = clinits.possibleCallees(invoke.get().getMethodSignature());
+                    Set<SootMethod> callees = clinits.possibleCallees(invoke.get());
                     next.addAll(callees);
                     if (!callees.isEmpty() && clinits.isApplicationClass(invoke.get().getMethodSignature().getDeclClassType())) {
                         kind = CallKind.APPLICATION; // its effects come from walking the callees

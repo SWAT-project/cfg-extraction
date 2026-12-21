@@ -16,6 +16,7 @@ import sootup.core.jimple.common.constant.ClassConstant;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JNewExpr;
+import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
 import sootup.core.jimple.common.ref.JStaticFieldRef;
 import sootup.core.jimple.common.stmt.Stmt;
@@ -232,7 +233,7 @@ final class ClinitTargets {
                 if (InterProceduralCFGExtractor.isReflectiveCall(invoke.get())) {
                     return true;
                 }
-                for (SootMethod callee : possibleCallees(invoke.get().getMethodSignature())) {
+                for (SootMethod callee : possibleCallees(invoke.get())) {
                     if (seen.add(callee.getSignature())) {
                         work.add(callee);
                     }
@@ -276,22 +277,87 @@ final class ClinitTargets {
      * when the named class is a library class (an application subclass of java.io.PrintWriter).
      */
     Set<SootMethod> possibleCallees(MethodSignature sig) {
+        return possibleCallees(sig, false, false);
+    }
+
+    /**
+     * Every application method {@code invoke} may run. Static and special calls have no dynamic
+     * dispatch: they run what the JVM resolves from the class the bytecode names (as
+     * ReceiverTypeResolver.resolveNamed), never an override in a subtype. Above all, a
+     * constructor's {@code super(...)} call ({@code Object.<init>()}) runs that one constructor,
+     * not the no-argument constructor of every application class, which would make their static
+     * initializers count as reachable (ClinitTargets counts the class of every constructor it
+     * walks). Where the resolution is not certain (the chain leaves the view, no class of it
+     * declares the method, an interface default method), every override counts, as for a virtual
+     * call.
+     */
+    Set<SootMethod> possibleCallees(AbstractInvokeExpr invoke) {
+        return possibleCallees(invoke.getMethodSignature(), invoke instanceof JStaticInvokeExpr,
+                invoke instanceof JSpecialInvokeExpr);
+    }
+
+    private Set<SootMethod> possibleCallees(MethodSignature sig, boolean isStatic, boolean isSpecial) {
         if (hierarchy instanceof sootup.core.typehierarchy.MutableTypeHierarchy mutable
                 && mutable.getModificationCount() != calleesModificationCount) {
             // A type added to the hierarchy since (resolved on demand) may add a subtype
             calleesBySignature.clear();
+            staticCallees.clear();
+            specialCallees.clear();
             calleesModificationCount = mutable.getModificationCount();
         }
-        Set<SootMethod> cached = calleesBySignature.get(sig);
+        java.util.Map<MethodSignature, Set<SootMethod>> cache = isStatic ? staticCallees
+                : isSpecial ? specialCallees : calleesBySignature;
+        Set<SootMethod> cached = cache.get(sig);
         if (cached == null) {
-            cached = java.util.Collections.unmodifiableSet(computePossibleCallees(sig));
-            calleesBySignature.put(sig, cached);
+            Optional<Set<SootMethod>> exact = isStatic || isSpecial ? resolveNamed(sig, isStatic) : Optional.empty();
+            cached = java.util.Collections.unmodifiableSet(exact.orElseGet(() -> computePossibleCallees(sig)));
+            cache.put(sig, cached);
         }
         return cached;
     }
 
-    /** possibleCallees by signature: it asks the hierarchy for every subtype, which is slow for JDK types. */
+    /**
+     * The application method a static or special call runs, if the JVM's resolution is certain
+     * here: a constructor of the named class; else the first class of the named class's
+     * superclass chain that declares the sub-signature (invokespecial skips static methods). Empty
+     * set: what runs is library code. Empty optional: not certain (see possibleCallees).
+     */
+    private Optional<Set<SootMethod>> resolveNamed(MethodSignature sig, boolean isStatic) {
+        ClassType type = sig.getDeclClassType();
+        if (sig.getName().equals("<init>")) {
+            Optional<? extends SootClass> named = view.getClass(type);
+            if (named.isEmpty()) {
+                return Optional.of(Set.of()); // a library class outside the view: library code
+            }
+            Optional<? extends SootMethod> ctor = named.get().getMethod(sig.getSubSignature());
+            if (ctor.isEmpty()) {
+                return Optional.empty();
+            }
+            return Optional.of(isApplicationClass(type) ? Set.of(ctor.get()) : Set.of());
+        }
+        Set<ClassType> seen = new HashSet<>();
+        while (type != null && seen.add(type)) {
+            Optional<? extends SootClass> c = view.getClass(type);
+            if (c.isEmpty()) {
+                return Optional.empty(); // the chain leaves the view
+            }
+            Optional<? extends SootMethod> found = c.get().getMethod(sig.getSubSignature())
+                    .filter(m -> isStatic || !m.isStatic());
+            if (found.isPresent()) {
+                if (found.get().isStatic() != isStatic || found.get().isAbstract()) {
+                    return Optional.empty(); // a linkage error at run time: leave it to the general rule
+                }
+                return Optional.of(isApplicationClass(type) ? Set.of(found.get()) : Set.of());
+            }
+            type = c.get().getSuperclass().orElse(null);
+        }
+        return Optional.empty(); // no class declares it: an interface default method (invokespecial)
+    }
+
+    /** possibleCallees by signature (and call kind): it asks the hierarchy for every subtype, which is slow for JDK types. */
     private final java.util.Map<MethodSignature, Set<SootMethod>> calleesBySignature = new java.util.HashMap<>();
+    private final java.util.Map<MethodSignature, Set<SootMethod>> staticCallees = new java.util.HashMap<>();
+    private final java.util.Map<MethodSignature, Set<SootMethod>> specialCallees = new java.util.HashMap<>();
     private long calleesModificationCount = -1;
 
     private Set<SootMethod> computePossibleCallees(MethodSignature sig) {
