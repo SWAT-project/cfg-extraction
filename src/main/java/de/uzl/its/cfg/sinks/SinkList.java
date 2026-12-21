@@ -14,8 +14,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A list of sinks: library methods whose arguments must not carry an attack (command, SQL and path
- * injection). One parser and one default list for both sides: the extractor marks the calls as
+ * A list of sinks: library methods whose arguments must not carry an attack (command, SQL, path,
+ * URL, HTML, header and expression-language injection). One parser and one default list for both sides: the extractor marks the calls as
  * target points ({@code --sinks}), SWAT's executor inserts a check before each call (its
  * SinkTransformer, which bundles this package with the loop facts) that throws an
  * AssertionError ("SWAT sink violation") when the argument is an attack.
@@ -57,7 +57,23 @@ public final class SinkList {
         /** SQL with the canary outside every quoted literal. */
         SQL,
         /** The canary anywhere in the argument (as the OWASP probe's mocks). */
-        CANARY;
+        CANARY,
+        /**
+         * A child path that climbs out of its parent: a {@code ..} segment followed by the canary
+         * ({@link #PATH} without absolute paths, which {@code new File(parent, child)} joins to the parent).
+         */
+        SUBPATH,
+        /**
+         * A URL whose component the canary escapes: in the scheme or the authority, a segment after
+         * a {@code ..} segment, a query parameter of its own ({@code ?C}, {@code &C}), or a new line.
+         */
+        URL,
+        /** HTML that would run the canary as JavaScript (script content, {@code on...} attribute, {@code javascript:} URL). */
+        HTML,
+        /** A header (or line) value with the canary right after a line break: a header or response of its own. */
+        HEADER,
+        /** An expression (SpEL, OGNL, EL) with the canary outside its string literals: input became expression syntax. */
+        EL;
 
         String id() {
             return name().toLowerCase(java.util.Locale.ROOT);
@@ -97,7 +113,7 @@ public final class SinkList {
     public record Check(int index, String type, Kind kind, String method, String desc) {
     }
 
-    /** The default list (phase 1: command, SQL and path injection). */
+    /** The default list: command, SQL, path, URL, HTML (XSS), header and expression-language injection. */
     public static final String DEFAULT_TEXT = """
             # SWAT's default sinks (cfg-extraction's SinkList.DEFAULT_TEXT)
             # Command injection: the command is the first argument (exec's environment is not
@@ -106,7 +122,11 @@ public final class SinkList {
             java/lang/ProcessBuilder.<init>(*)             command 0
             java/lang/ProcessBuilder.command(*)            command 0
             # Path traversal
-            java/io/File.<init>(*)                         path    *
+            # (an absolute child is joined to the parent: only climbing out of it counts)
+            java/io/File.<init>(Ljava/lang/String;)V       path    0
+            java/io/File.<init>(Ljava/lang/String;Ljava/lang/String;)V path 0
+            java/io/File.<init>(Ljava/lang/String;Ljava/lang/String;)V subpath 1
+            java/io/File.<init>(Ljava/io/File;Ljava/lang/String;)V subpath 1
             java/io/FileInputStream.<init>(*)              path    *
             java/io/FileOutputStream.<init>(*)             path    *
             java/io/FileReader.<init>(*)                   path    0
@@ -118,6 +138,23 @@ public final class SinkList {
             java/nio/file/Path.of(*)                       path    *
             java/nio/file/Path.resolve(*)                  path    *
             java/nio/file/Path.resolveSibling(*)           path    *
+            # (the subinterface and the wrappers too: javac names the receiver's static type)
+            javax/servlet/ServletRequest.getRequestDispatcher(*) path 0
+            javax/servlet/http/HttpServletRequest.getRequestDispatcher(*) path 0
+            javax/servlet/ServletRequestWrapper.getRequestDispatcher(*) path 0
+            javax/servlet/http/HttpServletRequestWrapper.getRequestDispatcher(*) path 0
+            javax/servlet/ServletContext.getRequestDispatcher(*) path 0
+            javax/servlet/ServletContext.getResource(*)    path    0
+            javax/servlet/ServletContext.getResourceAsStream(*) path 0
+            javax/servlet/ServletContext.getRealPath(*)    path    0
+            jakarta/servlet/ServletRequest.getRequestDispatcher(*) path 0
+            jakarta/servlet/http/HttpServletRequest.getRequestDispatcher(*) path 0
+            jakarta/servlet/ServletRequestWrapper.getRequestDispatcher(*) path 0
+            jakarta/servlet/http/HttpServletRequestWrapper.getRequestDispatcher(*) path 0
+            jakarta/servlet/ServletContext.getRequestDispatcher(*) path 0
+            jakarta/servlet/ServletContext.getResource(*)  path    0
+            jakarta/servlet/ServletContext.getResourceAsStream(*) path 0
+            jakarta/servlet/ServletContext.getRealPath(*)  path    0
             # SQL injection (the subinterfaces too: javac names the receiver's static type)
             java/sql/Statement.execute(*)                  sql     0
             java/sql/Statement.executeQuery(*)             sql     0
@@ -137,6 +174,71 @@ public final class SinkList {
             java/sql/Connection.prepareStatement(*)        sql     0
             java/sql/Connection.prepareCall(*)             sql     0
             java/sql/Connection.nativeSQL(*)               sql     0
+            # URL injection (SSRF, open redirect, parameter injection): the URL a request goes to
+            java/net/URL.<init>(Ljava/lang/String;)V       url     0
+            java/net/URL.<init>(Ljava/net/URL;Ljava/lang/String;)V url 1
+            java/net/URI.<init>(Ljava/lang/String;)V       url     0
+            java/net/URI.create(*)                         url     0
+            java/net/URI.resolve(Ljava/lang/String;)Ljava/net/URI; url 0
+            okhttp3/HttpUrl.parse(*)                       url     0
+            okhttp3/HttpUrl.get(Ljava/lang/String;)Lokhttp3/HttpUrl; url 0
+            okhttp3/HttpUrl.resolve(*)                     url     0
+            okhttp3/HttpUrl.newBuilder(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder; url 0
+            okhttp3/Request$Builder.url(Ljava/lang/String;)Lokhttp3/Request$Builder; url 0
+            org/apache/http/client/methods/HttpGet.<init>(Ljava/lang/String;)V url 0
+            org/apache/http/client/methods/HttpPost.<init>(Ljava/lang/String;)V url 0
+            org/apache/http/client/methods/HttpPut.<init>(Ljava/lang/String;)V url 0
+            org/apache/http/client/methods/HttpDelete.<init>(Ljava/lang/String;)V url 0
+            org/apache/http/client/methods/HttpHead.<init>(Ljava/lang/String;)V url 0
+            org/apache/http/client/methods/HttpPatch.<init>(Ljava/lang/String;)V url 0
+            org/apache/commons/httpclient/methods/GetMethod.<init>(Ljava/lang/String;)V url 0
+            org/apache/commons/httpclient/methods/PostMethod.<init>(Ljava/lang/String;)V url 0
+            javax/servlet/http/HttpServletResponse.sendRedirect(*) url 0
+            javax/servlet/http/HttpServletResponseWrapper.sendRedirect(*) url 0
+            jakarta/servlet/http/HttpServletResponse.sendRedirect(*) url 0
+            # Cross-site scripting: what a servlet or JSP writes into the page (find-sec-bugs' xss-servlet, xss-jsp)
+            java/io/PrintWriter.print(Ljava/lang/String;)V html  0
+            java/io/PrintWriter.println(Ljava/lang/String;)V html 0
+            java/io/PrintWriter.write(Ljava/lang/String;)V html  0
+            java/io/PrintWriter.write(Ljava/lang/String;II)V html 0
+            javax/servlet/ServletOutputStream.print(Ljava/lang/String;)V html 0
+            javax/servlet/ServletOutputStream.println(Ljava/lang/String;)V html 0
+            jakarta/servlet/ServletOutputStream.print(Ljava/lang/String;)V html 0
+            jakarta/servlet/ServletOutputStream.println(Ljava/lang/String;)V html 0
+            javax/servlet/jsp/JspWriter.print(Ljava/lang/String;)V html 0
+            javax/servlet/jsp/JspWriter.println(Ljava/lang/String;)V html 0
+            javax/servlet/jsp/JspWriter.write(Ljava/lang/String;)V html 0
+            jakarta/servlet/jsp/JspWriter.print(Ljava/lang/String;)V html 0
+            jakarta/servlet/jsp/JspWriter.println(Ljava/lang/String;)V html 0
+            jakarta/servlet/jsp/JspWriter.write(Ljava/lang/String;)V html 0
+            javax/servlet/http/HttpServletResponse.sendError(ILjava/lang/String;)V html 1
+            javax/servlet/http/HttpServletResponseWrapper.sendError(ILjava/lang/String;)V html 1
+            jakarta/servlet/http/HttpServletResponse.sendError(ILjava/lang/String;)V html 1
+            # Header injection (response splitting; find-sec-bugs' response-splitting)
+            javax/servlet/http/HttpServletResponse.setHeader(*) header *
+            javax/servlet/http/HttpServletResponse.addHeader(*) header *
+            javax/servlet/http/HttpServletResponseWrapper.setHeader(*) header *
+            javax/servlet/http/HttpServletResponseWrapper.addHeader(*) header *
+            javax/servlet/http/Cookie.<init>(*)            header  *
+            javax/servlet/http/Cookie.setValue(*)          header  0
+            jakarta/servlet/http/HttpServletResponse.setHeader(*) header *
+            jakarta/servlet/http/HttpServletResponse.addHeader(*) header *
+            jakarta/servlet/http/Cookie.<init>(*)          header  *
+            jakarta/servlet/http/Cookie.setValue(*)        header  0
+            # Expression-language injection: an expression parsed from a string (SpEL, OGNL, Unified EL)
+            org/springframework/expression/ExpressionParser.parseExpression(*) el 0
+            org/springframework/expression/common/TemplateAwareExpressionParser.parseExpression(*) el 0
+            org/springframework/expression/spel/standard/SpelExpressionParser.parseExpression(*) el 0
+            org/springframework/expression/spel/standard/SpelExpressionParser.parseRaw(*) el 0
+            ognl/Ognl.parseExpression(*)                   el      0
+            ognl/Ognl.getValue(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; el 0
+            ognl/Ognl.getValue(Ljava/lang/String;Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object; el 0
+            ognl/Ognl.setValue(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V el 0
+            ognl/Ognl.setValue(Ljava/lang/String;Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)V el 0
+            javax/el/ExpressionFactory.createValueExpression(Ljavax/el/ELContext;Ljava/lang/String;Ljava/lang/Class;)Ljavax/el/ValueExpression; el 1
+            javax/el/ExpressionFactory.createMethodExpression(*) el 1
+            jakarta/el/ExpressionFactory.createValueExpression(Ljakarta/el/ELContext;Ljava/lang/String;Ljava/lang/Class;)Ljakarta/el/ValueExpression; el 1
+            jakarta/el/ExpressionFactory.createMethodExpression(*) el 1
             """;
 
     private final List<Sink> sinks;
@@ -214,7 +316,7 @@ public final class SinkList {
             try {
                 kind = Kind.valueOf(f[1].toUpperCase(java.util.Locale.ROOT));
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException(where + "unknown check " + f[1] + " (path, command, sql, canary)");
+                throw new IllegalArgumentException(where + "unknown check " + f[1] + " (path, subpath, command, sql, url, html, header, el, canary)");
             }
             int[] args = null;
             if (!f[2].equals("*")) {

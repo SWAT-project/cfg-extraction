@@ -410,21 +410,33 @@ graph.
 
 ## Sinks (`sinks`, `--sinks`)
 
-SWAT's sink checks (2026-12): calls to listed library methods (command, SQL, path injection) are
+SWAT's sink checks (2026-12): calls to listed library methods (command, SQL, path, URL, HTML,
+header and expression-language injection) are
 target points, and SWAT's executor inserts a check before each one (its `SinkTransformer`, oracle
 `de.uzl.its.sinkcheck.SinkChecks`, SWAT's CLAUDE.md "Sink checks"). Without `--sinks` nothing here
 changes the graph (sweep identical).
 
 - **The list** (`sinks/SinkList`, JDK only, bundled in `cfg-extractor-loops.jar` so the executor
-  reads the same list): `owner.name(desc)` or `owner.name(*)`, a check (`path`, `command`, `sql`,
-  `canary`) and argument indices or `*`; `@canary <text>` (default `PWN`), `@default` (the default
-  list too). `checks(owner, name, desc)` gives one check per listed argument of a checkable type
-  (`String`, `String[]`, `List` for commands); none means not a sink call. `--sinks default` is
-  `DEFAULT_TEXT` (Runtime.exec, ProcessBuilder, File/FileInputStream/.../Paths.get/Path.resolve,
-  JDBC Statement/PreparedStatement/CallableStatement/Connection). Later (taint or state oracles, not
-  string checks): XML parser factories, deserialization (`ObjectInputStream.readObject`, XStream,
-  Yaml), expression languages, response writers, URLs; ZipEntry names are a source, zip-slip is the
-  path check on the `File` made from them.
+  reads the same list): `owner.name(desc)` or `owner.name(*)`, a check (`path`, `subpath`,
+  `command`, `sql`, `url`, `html`, `header`, `el`, `canary`; `SinkList.Kind`, predicates in SWAT's
+  `SinkChecks`) and argument indices or `*`; `@canary <text>` (default `PWN`), `@default` (the
+  default list too). `checks(owner, name, desc)` gives one check per listed argument of a checkable
+  type (`String`, `String[]`, `List` for commands); none means not a sink call; several lines may
+  name one method for different arguments (`File(String,String)`: `path` on the parent, `subpath`
+  on the child, which Java joins to the parent even when absolute). `--sinks default` is
+  `DEFAULT_TEXT`: Runtime.exec, ProcessBuilder; File/FileInputStream/.../Paths.get/Path.resolve and
+  the servlet dispatchers and resource lookups (`getRequestDispatcher`, `getResource*`,
+  `getRealPath`); JDBC Statement/PreparedStatement/CallableStatement/Connection; URLs (`URL`, `URI`,
+  okhttp `HttpUrl`/`Request.Builder`, httpclient request constructors, `sendRedirect`); response
+  writers (`PrintWriter.print/println/write(String)`, `ServletOutputStream`, `JspWriter`,
+  `sendError`; find-sec-bugs' xss-servlet/xss-jsp); response headers and cookies (find-sec-bugs'
+  response-splitting); expression parsers (SpEL `ExpressionParser`/`SpelExpressionParser`, OGNL,
+  `javax.el`/`jakarta.el` `ExpressionFactory`). javax and jakarta, and the subinterfaces and
+  wrappers that javac may name (`HttpServletRequest`, `...Wrapper`). Not listed: loggers (log
+  injection would fire on every symbolic log message of a library), `java.io.Writer` (pieces of a
+  page). Later (taint or state oracles, not string checks): XML parser factories, deserialization
+  (`ObjectInputStream.readObject`, XStream, Yaml). Zip slip is not a `path` check: `new File(dir,
+  name)` runs before the fixes' guards (the Vul4J drivers use a containment oracle instead).
 - **Matching is by the bytecode-named method** (the invoke expression's signature, before
   `ReceiverTypeResolver`), exactly as the executor's ASM rewrite matches it (`SinkCalls`). Such a
   call site is in `sinkPointIds` and `assertionPointIds`; so is a lambda/method-reference
